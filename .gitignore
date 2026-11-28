@@ -1,0 +1,8 @@
+target/
+*.so
+*.a
+*.o
+*.uf2
+.env
+.env.*
+*secret*

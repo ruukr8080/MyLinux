@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "Blind It",
+  "version": "0.2.0",
+  "description": "우클릭 메뉴(blind it.)로 현재 페이지의 배너·링크·프레임을 임시 제거, 임시 가리기, 또는 사이트별로 기억해 제거합니다.",
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "activeTab"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": ["content.js"]
+    }
+  ]
+}

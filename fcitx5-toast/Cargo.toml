@@ -1,0 +1,8 @@
+[package]
+name = "fcitx5-toast"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "fcitx5_toast"
+crate-type = ["staticlib"]
