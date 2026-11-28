@@ -1,0 +1,5 @@
+# GNU Readline configuration
+$include /etc/inputrc
+
+# Enable visible highlighting when selecting/marking text in the command line
+set enable-active-region on

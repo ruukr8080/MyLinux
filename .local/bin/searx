@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Lightweight CLI client for local SearXNG (http://127.0.0.1:8888)."""
+
+import argparse
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="searx",
+        description="Query local SearXNG instance (HTML/JSON).",
+    )
+    parser.add_argument("query", nargs="+", help="Search query terms")
+    parser.add_argument(
+        "-c", "--categories", default="", help="SearXNG categories (e.g. general, it, news, science)"
+    )
+    parser.add_argument(
+        "-e", "--engines", default="", help="Comma-separated engines (e.g. duckduckgo,github,reddit)"
+    )
+    parser.add_argument(
+        "-l", "--lang", default="auto", help="Search language (default: auto)"
+    )
+    parser.add_argument(
+        "-n", "--limit", type=int, default=8, help="Max results to display (default: 8)"
+    )
+    parser.add_argument(
+        "--json", dest="as_json", action="store_true", help="Output raw JSON for agent/script pipelines"
+    )
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888"),
+        help="SearXNG base URL (default: http://127.0.0.1:8888)",
+    )
+    args = parser.parse_args()
+
+    params = {
+        "q": " ".join(args.query),
+        "format": "json",
+        "language": args.lang,
+    }
+    if args.categories:
+        params["categories"] = args.categories
+    if args.engines:
+        params["engines"] = args.engines
+
+    endpoint = f"{args.url.rstrip('/')}/search?{urllib.parse.urlencode(params)}"
+    try:
+        with urllib.request.urlopen(endpoint, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"searx error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+
+    results = data.get("results", [])[: max(1, args.limit)]
+    if not results:
+        print("(no results)")
+        return 0
+
+    for idx, item in enumerate(results, 1):
+        title = (item.get("title") or "").strip()
+        url = (item.get("url") or "").strip()
+        snippet = " ".join((item.get("content") or "").split())
+        engines = ", ".join(item.get("engines") or [])
+        print(f"{idx}. {title}")
+        print(f"   {url}  [{engines}]")
+        if snippet:
+            print(f"   {snippet[:180]}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 통합 실사용 MangoWC + rice-shell 세션 (표준 XDG 경로)
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+export PATH="$HOME/.local/bin:$PATH"
+
+# shellcheck source=rice-env.sh
+source "$HOME/.local/bin/rice-env.sh"
+
+exec mango -c "$XDG_CONFIG_HOME/mango/config.conf" -s "$HOME/.local/bin/rice-autostart"

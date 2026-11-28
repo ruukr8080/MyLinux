@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Dedicated Chromium Web Automation Launcher (41han)
+# - Exposes CDP (--remote-debugging-port) for `agent-browser --cdp <port>`
+# - Forces AT-SPI2 accessibility (--force-renderer-accessibility) for `agent-desktop`
+# - Isolates profile in ~/.local/state/chromium-agent-profile
+# ==============================================================================
+
+PORT="${CHROMIUM_AGENT_PORT:-9222}"
+SEARXNG_URL="${SEARXNG_URL:-http://127.0.0.1:8888}"
+PROFILE_DIR="${CHROMIUM_AGENT_PROFILE:-${XDG_STATE_HOME:-$HOME/.local/state}/chromium-agent-profile}"
+PID_FILE="$PROFILE_DIR/chromium-agent.pid"
+LOG_FILE="$PROFILE_DIR/chromium-agent.log"
+CHROMIUM_BIN="${CHROMIUM_BIN:-/usr/bin/chromium-browser}"
+
+cmd="${1:-start}"
+shift || true
+
+is_cdp_ready() {
+  curl -fsS --max-time 1 "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1
+}
+
+case "$cmd" in
+  start)
+    URL="${1:-$SEARXNG_URL}"
+    mkdir -p "$PROFILE_DIR"
+    if is_cdp_ready; then
+      echo "chromium-agent already running on CDP port $PORT"
+      curl -fsS "http://127.0.0.1:${PORT}/json/version" | head -n 6
+      exit 0
+    fi
+    if [[ ! -x "$CHROMIUM_BIN" ]]; then
+      echo "error: chromium binary not found at $CHROMIUM_BIN" >&2
+      exit 1
+    fi
+    setsid env \
+      ACCESSIBILITY_ENABLED=1 \
+      GNOME_ACCESSIBILITY=1 \
+      GTK_A11Y=atspi \
+      "$CHROMIUM_BIN" \
+      --user-data-dir="$PROFILE_DIR" \
+      --remote-debugging-port="$PORT" \
+      --remote-debugging-address=127.0.0.1 \
+      --force-renderer-accessibility \
+      --ozone-platform-hint=auto \
+      --no-first-run \
+      --no-default-browser-check \
+      --disable-background-timer-throttling \
+      --new-window \
+      "$URL" >"$LOG_FILE" 2>&1 &
+    PID=$!
+    echo "$PID" > "$PID_FILE"
+    for _ in $(seq 1 40); do
+      if is_cdp_ready; then
+        echo "chromium-agent started (PID=$PID, CDP=http://127.0.0.1:${PORT})"
+        exit 0
+      fi
+      sleep 0.25
+    done
+    echo "error: chromium-agent started (PID=$PID) but CDP port $PORT did not become ready" >&2
+    exit 1
+    ;;
+
+  status)
+    if is_cdp_ready; then
+      echo "status: running (CDP=http://127.0.0.1:${PORT}, profile=$PROFILE_DIR)"
+      curl -fsS "http://127.0.0.1:${PORT}/json/version"
+      echo ""
+    else
+      echo "status: stopped (port=$PORT)"
+      exit 1
+    fi
+    ;;
+
+  stop)
+    if [[ -f "$PID_FILE" ]]; then
+      PID="$(cat "$PID_FILE")"
+      if kill -0 "$PID" 2>/dev/null; then
+        kill "$PID" 2>/dev/null || true
+        sleep 0.5
+        kill -9 "$PID" 2>/dev/null || true
+      fi
+      rm -f "$PID_FILE"
+    fi
+    pkill -f -- "--user-data-dir=${PROFILE_DIR}" 2>/dev/null || true
+    echo "chromium-agent stopped"
+    ;;
+
+  search)
+    if [[ $# -eq 0 ]]; then
+      echo "Usage: chromium-agent search <query...>" >&2
+      exit 2
+    fi
+    QUERY="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(" ".join(sys.argv[1:])))' "$@")"
+    SEARCH_URL="${SEARXNG_URL%/}/search?q=${QUERY}"
+    if is_cdp_ready; then
+      curl -fsS -X PUT "http://127.0.0.1:${PORT}/json/new?${SEARCH_URL}" >/dev/null 2>&1 || \
+        "$0" start "$SEARCH_URL"
+      echo "opened SearXNG tab: $SEARCH_URL"
+    else
+      exec "$0" start "$SEARCH_URL"
+    fi
+    ;;
+
+  *)
+    echo "Usage: chromium-agent {start [url]|search <query...>|status|stop}" >&2
+    exit 2
+    ;;
+esac

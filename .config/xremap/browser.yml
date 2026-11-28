@@ -1,0 +1,29 @@
+# 41dev 브라우저 전용 키매핑 (xremap / wlroots)
+# 적용 대상: Firefox (Developer Edition 포함), Brave, Chromium, Chrome, Zen, Vivaldi
+
+keymap:
+  - name: Browser Navigation & Tab Switching (Left Alt)
+    application:
+      only:
+        - /(?i)^(firefox|firefox-dev|firefox-esr|brave|brave-browser|chromium|google-chrome|zen|vivaldi)/
+    remap:
+      # Alt + 좌/우: 뒤로가기 / 앞으로가기
+      Alt_L-Left: Alt_L-Left
+      Alt_L-Right: Alt_L-Right
+
+      # Alt + Shift + 좌/위: 이전 탭 (Ctrl + PageUp)
+      Alt_L-Shift-Left: C-PageUp
+      Alt_L-Shift-Up: C-PageUp
+
+      # Alt + Shift + 우/아래: 다음 탭 (Ctrl + PageDown)
+      Alt_L-Shift-Right: C-PageDown
+      Alt_L-Shift-Down: C-PageDown
+
+  - name: Kitty Terminal Font Zoom (Ctrl + Mouse Wheel)
+    application:
+      only:
+        - /(?i)^kitty$/
+    remap:
+      # Ctrl + 마우스 휠 업/다운: 폰트 확대/축소 (kitty.conf: ctrl+equal / ctrl+minus)
+      C-XUpScroll: C-equal
+      C-XDownScroll: C-minus
