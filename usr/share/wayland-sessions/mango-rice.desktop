@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=41han
+Comment=Atomic personal MangoWC + Quickshell session (41han)
+Exec=/home/han/.local/bin/rice-session
+Type=Application
+DesktopNames=MangoWC

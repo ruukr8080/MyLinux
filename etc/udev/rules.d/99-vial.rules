@@ -1,0 +1,6 @@
+# Vial 시리얼 기반 규칙
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{serial}=="*vial:f64c2b3c*", MODE="0666", TAG+="uaccess", TAG+="udev-acl"
+
+# QMK / Vial RAW HID 범용 규칙 (사용자 모드 0666)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{usage_page}=="0xff60", MODE="0666", TAG+="uaccess", TAG+="udev-acl"
+SUBSYSTEM=="usb", MODE="0666", TAG+="uaccess"
