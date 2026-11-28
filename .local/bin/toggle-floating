@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# mmsg IPC 기반 현재 포커스 창 플로팅 상태 토글
+exec mmsg dispatch togglefloating

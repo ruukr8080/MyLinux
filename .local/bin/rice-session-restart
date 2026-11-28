@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Quickshell 및 배경화면(swaybg) 안전 재시작
+
+pkill -x swaybg >/dev/null 2>&1 || true
+pkill -x quickshell >/dev/null 2>&1 || true
+
+sleep 0.2
+
+if [[ -f "$HOME/Pictures/wallpapers/default.png" ]]; then
+    nohup swaybg -i "$HOME/Pictures/wallpapers/default.png" >/dev/null 2>&1 &
+fi
+
+nohup quickshell -p "$HOME/.local/share/quickshell/ai-widget" >/dev/null 2>&1 &

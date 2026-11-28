@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""41type - Corne (crkbd) Colemak-DH & Coding & Hangul TUI Typing Tutor."""
+
+import curses
+import locale
+import random
+import time
+import unicodedata
+
+# ---------------------------------------------------------------------------
+# Corne (crkbd rev4.1) physical layout matching ~/.rice-dev/config/KBD keymap.c
+# Each entry: (label, row_idx, col_idx)
+# ---------------------------------------------------------------------------
+CORNE_LEFT = [
+    ["Q", "W", "F", "P", "B", "UP", "ESC"],
+    ["A", "R", "S", "T", "G", "DN", "RAL"],
+    ["Z", "X", "C", "D", "V", "LCT", ""],
+]
+CORNE_RIGHT = [
+    ["ENT", "LT", "J", "L", "U", "Y", "O"],
+    ["TAB", "RT", "M", "N", "E", "I", ":"],
+    ["", "RCT", "V", "K", "H", ",", "."],
+]
+CORNE_THUMBS_LEFT = ["LALT", "LSFT", "LGUI"]
+CORNE_THUMBS_RIGHT = ["RGUI", "RSFT/SPC", "RALT"]
+
+# Map character -> list of Corne key labels to highlight
+CHAR_HINTS: dict[str, list[str]] = {
+    # Home / Top / Bottom alphas
+    "q": ["Q"], "w": ["W"], "f": ["F"], "p": ["P"], "b": ["B"],
+    "j": ["J"], "l": ["L"], "u": ["U"], "y": ["Y"], "o": ["O"],
+    "a": ["A"], "r": ["R"], "s": ["S"], "t": ["T"], "g": ["G"],
+    "m": ["M"], "n": ["N"], "e": ["E"], "i": ["I"],
+    "z": ["Z"], "x": ["X"], "c": ["C"], "d": ["D"], "v": ["V"],
+    "k": ["K"], "h": ["H"],
+    ",": [","], ".": ["."], ":": [":"], " ": ["RSFT/SPC"],
+    # Overrides & combos from keymap.c
+    "<": ["LGUI", ","], ">": ["RGUI", ","],
+    "\\": ["LSFT", ","], "|": ["RSFT/SPC", ","],
+    "(": ["LGUI", "."], ")": ["RGUI", "."],
+    "{": ["LSFT", "."], "}": ["RSFT/SPC", "."],
+    "[": ["LCT", "."], "]": ["RCT", "."],
+    "/": [",", "."],
+    "?": ["LSFT", "I", "O"],
+    # _NUM layer (LSFT + RSFT -> _NUM)
+    "7": ["LSFT", "J"], "8": ["LSFT", "L"], "9": ["LSFT", "U"], "0": ["LSFT", "Y"],
+    "4": ["LSFT", "M"], "5": ["LSFT", "N"], "6": ["LSFT", "E"],
+    "1": ["LSFT", "K"], "2": ["LSFT", "H"], "3": ["LSFT", ","],
+    "-": ["LSFT", "."], "=": ["LSFT", "RCT"],
+    "'": ["LSFT", "I"], "`": ["LSFT", ":"],
+    '"': ["LSFT", "I"], "_": ["LSFT", "."], "+": ["LSFT", "RCT"],
+    ";": [":"],
+}
+
+# ---------------------------------------------------------------------------
+# Practice Corpora
+# ---------------------------------------------------------------------------
+COLEMAK_LESSONS = [
+    ("Home Row (arst / neio)", [
+        "arst neio arst neio tsra oien",
+        "art star nest tone rain stone",
+        "near star note earn iron seat",
+        "train saint stone ratio noise",
+    ]),
+    ("Top Row (qwfpg / jluy)", [
+        "qwf p b jluy o qwf p b jluy o",
+        "wolf play jump flow your blue",
+        "type full word power just open",
+        "quick brown fox jumps over lazy",
+    ]),
+    ("Bottom Row (zxcdv / kh,.)", [
+        "zxcdv kh,. zxcdv kh,.",
+        "check deck dock back hack lock",
+        "void code kind dark, mark. view",
+        "vortex, index. exact, check.",
+    ]),
+    ("Full Colemak-DH Mix", [
+        "the quick brown fox jumps over the lazy dog.",
+        "clean code, fast fingers, calm mind.",
+        "keyboard layout shapes how you think and type.",
+        "practice steady rhythm before chasing raw speed.",
+    ]),
+]
+
+ENGLISH_WORDS = (
+    "time year people way day man thing woman life child world school state "
+    "family student group country problem hand part place case week company "
+    "system program question work number night point home water room mother "
+    "area money story fact month lot right study book eye job word business "
+    "issue side kind head house service friend father power hour game line "
+    "end member law car city community name president team minute idea kid "
+    "body information back parent face others level office door health person "
+    "art war history party result change morning reason research girl guy "
+    "moment air teacher force education linux wayland terminal keyboard focus "
+    "window layout center tile shell script python config compile flash"
+).split()
+
+CODING_SNIPPETS = [
+    'if (lgui_held && rgui_held) { tap_code(KC_F18); }',
+    'const char *msg = (ok) ? "done" : "fail";',
+    'for (int i = 0; i < n; i++) { arr[i] = (i * 2) + 1; }',
+    'bind = SUPER, n, setkeymode, layout_select',
+    'echo "$HOME/.rice-dev/bin" | grep -E "^/[a-z]+/"',
+    'def calc_wpm(chars: int, sec: float) -> float:',
+    'items = {k: v for k, v in data.items() if v > 0}',
+    'if [ "$status" != "OK" ] || [ -z "$out" ]; then exit 1; fi',
+    'fn main() -> Result<(), Box<dyn Error>> { Ok(()) }',
+    'jq -r ".monitors[] | select(.active==true) | .width"',
+]
+
+HANGUL_SENTENCES = [
+    "오늘도 차분하게 한 글자씩 정확하게 입력해 봅시다.",
+    "손가락에 힘을 빼고 일정한 리듬을 유지하는 것이 중요합니다.",
+    "키보드 배열이 손에 익으면 생각의 속도로 코드를 쓸 수 있습니다.",
+    "타자 연습에서는 속도보다 오타 없이 치는 정확도가 먼저입니다.",
+    "개발 환경은 작고 단단한 도구들이 모여서 완성됩니다.",
+    "리눅스 터미널에서 빠르게 작업하면 집중력이 흐트러지지 않습니다.",
+    "실수를 줄이면 수정에 쓰는 시간이 줄어들어 결국 더 빨라집니다.",
+    "맑은 하늘 아래 바람이 선선하게 불어오는 오후입니다.",
+    "꾸준한 반복 연습이 가장 확실한 실력 향상의 지름길입니다.",
+    "작은 디테일이 모여 전체 사용 경험을 크게 바꿉니다.",
+]
+
+
+def char_display_width(ch: str) -> int:
+    """Return terminal column width of a single character."""
+    if ch == "\n" or ch == "\t":
+        return 1
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def str_display_width(s: str) -> int:
+    """Return total terminal column width of a string."""
+    return sum(char_display_width(c) for c in s)
+
+
+def get_hint_labels(ch: str) -> set[str]:
+    """Return Corne key labels to highlight for the given character."""
+    if ch in CHAR_HINTS:
+        return set(CHAR_HINTS[ch])
+    low = ch.lower()
+    if ch != low and low in CHAR_HINTS:
+        return set(CHAR_HINTS[low]) | {"LSFT"}
+    return set()
+
+
+def draw_corne_keyboard(win, start_y: int, max_x: int, target_ch: str) -> None:
+    """Render the Corne split keyboard with highlighted next-key hints."""
+    hints = get_hint_labels(target_ch) if target_ch else set()
+    # Each key cell is 5 chars wide: [ Q ]
+    cell_w = 5
+    left_w = 7 * cell_w
+    gap = 4
+    right_w = 7 * cell_w
+    total_w = left_w + gap + right_w
+    if max_x < total_w + 2:
+        return
+
+    ox = (max_x - total_w) // 2
+
+    def draw_key(y: int, x: int, label: str, w: int = 5) -> None:
+        if not label:
+            return
+        active = label in hints
+        attr = curses.color_pair(4) | curses.A_BOLD if active else curses.color_pair(5)
+        inner = label[: w - 2].center(w - 2)
+        text = f"[{inner}]"
+        try:
+            win.addstr(y, x, text, attr)
+        except curses.error:
+            pass
+
+    for r in range(3):
+        y = start_y + r
+        for c in range(7):
+            draw_key(y, ox + c * cell_w, CORNE_LEFT[r][c])
+        for c in range(7):
+            draw_key(y, ox + left_w + gap + c * cell_w, CORNE_RIGHT[r][c])
+
+    # Thumb cluster row
+    ty = start_y + 3
+    for i, lbl in enumerate(CORNE_THUMBS_LEFT):
+        draw_key(ty, ox + (4 + i) * cell_w, lbl, 5)
+    for i, lbl in enumerate(CORNE_THUMBS_RIGHT):
+        w = 8 if "/" in lbl else 5
+        x = ox + left_w + gap + i * cell_w + (3 if i == 2 else 0)
+        draw_key(ty, x, lbl, w)
+
+
+def generate_prompt(mode: int, lesson_idx: int) -> tuple[str, str]:
+    """Return (subtitle, target_text) for the selected mode."""
+    if mode == 1:
+        title, lines = COLEMAK_LESSONS[lesson_idx % len(COLEMAK_LESSONS)]
+        return title, random.choice(lines)
+    if mode == 2:
+        words = [random.choice(ENGLISH_WORDS) for _ in range(12)]
+        return "English Words (12 words)", " ".join(words)
+    if mode == 3:
+        return "Coding & Corne Overrides", random.choice(CODING_SNIPPETS)
+    return "한글 문장 연습", random.choice(HANGUL_SENTENCES)
+
+
+def safe_addstr(win, y: int, x: int, text: str, attr: int = 0) -> None:
+    """Write text safely ignoring out-of-bounds curses errors."""
+    try:
+        win.addstr(y, x, text, attr)
+    except curses.error:
+        pass
+
+
+def draw_wrapped_prompt(
+    win, start_y: int, start_x: int, max_w: int, target: str, typed: str
+) -> int:
+    """Render target text with per-character correctness styling. Returns next y."""
+    y = start_y
+    x = start_x
+    for idx, ch in enumerate(target):
+        w = char_display_width(ch)
+        if x + w >= start_x + max_w:
+            y += 2
+            x = start_x
+
+        if idx < len(typed):
+            if typed[idx] == ch:
+                attr = curses.color_pair(1) | curses.A_BOLD  # Green: correct
+            else:
+                attr = curses.color_pair(2) | curses.A_REVERSE  # Red: error
+        elif idx == len(typed):
+            attr = curses.color_pair(3) | curses.A_UNDERLINE | curses.A_BOLD  # Cursor
+        else:
+            attr = curses.color_pair(5)  # Dim pending
+
+        disp = "␣" if (ch == " " and idx < len(typed) and typed[idx] != " ") else ch
+        safe_addstr(win, y, x, disp, attr)
+        x += w
+    return y + 2
+
+
+def run_tui(stdscr) -> None:
+    """Main curses loop for 41type."""
+    curses.curs_set(0)
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_GREEN, -1)
+    curses.init_pair(2, curses.COLOR_RED, -1)
+    curses.init_pair(3, curses.COLOR_CYAN, -1)
+    curses.init_pair(4, curses.COLOR_BLACK, curses.COLOR_CYAN)
+    curses.init_pair(5, curses.COLOR_WHITE, -1)
+    curses.init_pair(6, curses.COLOR_YELLOW, -1)
+
+    stdscr.nodelay(True)
+    stdscr.keypad(True)
+
+    mode = 1
+    lesson_idx = 0
+    mode_names = {
+        1: "1:Colemak-DH",
+        2: "2:English",
+        3: "3:Coding",
+        4: "4:한글",
+    }
+
+    subtitle, target = generate_prompt(mode, lesson_idx)
+    typed = ""
+    start_time: float | None = None
+    end_time: float | None = None
+    total_keystrokes = 0
+    error_keystrokes = 0
+    miss_counts: dict[str, int] = {}
+    finished = False
+
+    def reset_round(new_prompt: bool = True) -> None:
+        nonlocal subtitle, target, typed, start_time, end_time
+        nonlocal total_keystrokes, error_keystrokes, miss_counts, finished
+        if new_prompt:
+            subtitle, target = generate_prompt(mode, lesson_idx)
+        typed = ""
+        start_time = None
+        end_time = None
+        total_keystrokes = 0
+        error_keystrokes = 0
+        miss_counts = {}
+        finished = False
+
+    while True:
+        max_y, max_x = stdscr.getmaxyx()
+        stdscr.erase()
+
+        # Header bar
+        header = " 41type — Corne Colemak-DH / Coding / 한글 타이핑 연습 "
+        safe_addstr(stdscr, 0, 0, header.ljust(max_x), curses.color_pair(4) | curses.A_BOLD)
+
+        # Mode tabs
+        tab_x = 2
+        for m, name in mode_names.items():
+            attr = curses.color_pair(3) | curses.A_BOLD | curses.A_UNDERLINE if m == mode else curses.color_pair(5)
+            safe_addstr(stdscr, 2, tab_x, f"[{name}]", attr)
+            tab_x += str_display_width(f"[{name}]") + 2
+
+        safe_addstr(stdscr, 2, max(tab_x + 2, max_x - 32), "F1~F4:모드  Tab:다음  Esc:종료", curses.color_pair(5))
+
+        # Stats calculation
+        now = end_time if (finished and end_time is not None) else time.monotonic()
+        elapsed = (now - start_time) if start_time is not None else 0.0
+        correct_chars = sum(1 for i, c in enumerate(typed) if i < len(target) and c == target[i])
+        acc = ((total_keystrokes - error_keystrokes) / total_keystrokes * 100.0) if total_keystrokes > 0 else 100.0
+        if mode == 4:
+            # Korean CPM (타수): rough jamo count (~2.5 strokes per Hangul syllable)
+            strokes = sum(2.5 if "\uac00" <= c <= "\ud7a3" else 1.0 for i, c in enumerate(typed) if i < len(target) and c == target[i])
+            speed_val = (strokes / elapsed * 60.0) if elapsed > 0.2 else 0.0
+            speed_lbl = f"{speed_val:5.0f} 타"
+        else:
+            wpm = (correct_chars / 5.0) / (elapsed / 60.0) if elapsed > 0.2 else 0.0
+            speed_lbl = f"{wpm:5.1f} WPM"
+
+        stats_line = (
+            f"레슨: {subtitle}   |   속도: {speed_lbl}   |   "
+            f"정확도: {acc:5.1f}%   |   진행: {len(typed)}/{len(target)}   |   "
+            f"시간: {elapsed:4.1f}s"
+        )
+        safe_addstr(stdscr, 4, 2, stats_line[: max_x - 4], curses.color_pair(6) | curses.A_BOLD)
+
+        # Prompt box
+        box_w = min(84, max_x - 6)
+        next_y = draw_wrapped_prompt(stdscr, 7, 4, box_w, target, typed)
+
+        # Typed preview (especially helpful for Hangul IME composition)
+        safe_addstr(stdscr, next_y, 4, f"입력: {typed}", curses.color_pair(3))
+
+        if finished:
+            top_miss = sorted(miss_counts.items(), key=lambda kv: -kv[1])[:3]
+            miss_str = ", ".join(f"'{k}'({v})" for k, v in top_miss) if top_miss else "없음 (Perfect!)"
+            safe_addstr(stdscr, next_y + 2, 4, f"완료!  속도: {speed_lbl}  정확도: {acc:.1f}%  주요 오타: {miss_str}", curses.color_pair(1) | curses.A_BOLD)
+            safe_addstr(stdscr, next_y + 3, 4, "[Enter/Space] 다음 문제   [R] 같은 문제 다시   [Tab] 레슨 변경   [Esc] 종료", curses.color_pair(6))
+        else:
+            # Show Corne keyboard hint for modes 1, 2, 3
+            if mode in (1, 2, 3) and max_y >= next_y + 8:
+                next_ch = target[len(typed)] if len(typed) < len(target) else ""
+                draw_corne_keyboard(stdscr, max(next_y + 2, max_y - 6), max_x, next_ch)
+
+        stdscr.refresh()
+
+        try:
+            key = stdscr.get_wch()
+        except curses.error:
+            time.sleep(0.015)
+            continue
+
+        # Handle control / navigation keys
+        if key == "\x1b":  # Esc
+            break
+        if key == "\t":  # Tab: next lesson / prompt
+            if mode == 1:
+                lesson_idx = (lesson_idx + 1) % len(COLEMAK_LESSONS)
+            reset_round(True)
+            continue
+
+        # Mode switch via F1..F4 or Ctrl+R
+        if key == curses.KEY_F1:
+            mode = 1
+            reset_round(True)
+            continue
+        if key == curses.KEY_F2:
+            mode = 2
+            reset_round(True)
+            continue
+        if key == curses.KEY_F3:
+            mode = 3
+            reset_round(True)
+            continue
+        if key == curses.KEY_F4:
+            mode = 4
+            reset_round(True)
+            continue
+
+        if finished:
+            if key in ("\n", "\r", " "):
+                reset_round(True)
+            elif key in ("r", "R"):
+                reset_round(False)
+            elif key in ("1", "2", "3", "4"):
+                mode = int(key)
+                reset_round(True)
+            continue
+
+        # Switch mode with 1-4 before typing starts
+        if start_time is None and isinstance(key, str) and key in ("1", "2", "3", "4"):
+            mode = int(key)
+            reset_round(True)
+            continue
+
+        # Backspace handling
+        if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            if typed:
+                typed = typed[:-1]
+            continue
+
+        if isinstance(key, str) and (key.isprintable() or key == " "):
+            if start_time is None:
+                start_time = time.monotonic()
+
+            if len(typed) < len(target):
+                expected = target[len(typed)]
+                total_keystrokes += 1
+                if key != expected:
+                    error_keystrokes += 1
+                    miss_counts[expected] = miss_counts.get(expected, 0) + 1
+                typed += key
+
+                if len(typed) == len(target):
+                    finished = True
+                    end_time = time.monotonic()
+
+
+def main() -> None:
+    locale.setlocale(locale.LC_ALL, "")
+    curses.wrapper(run_tui)
+
+
+if __name__ == "__main__":
+    main()

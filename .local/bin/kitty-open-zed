@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FILE_PATH="${1:-}"
+FRAGMENT="${2:-}"
+
+if [[ -z "$FILE_PATH" ]]; then
+  exit 0
+fi
+
+# 이미지 파일은 zhex 대신 이미지 뷰어(gwenview)로 바로 열기
+case "${FILE_PATH,,}" in
+  *.png|*.jpg|*.jpeg|*.webp|*.gif|*.bmp|*.svg|*.avif|*.ico)
+    if [[ -f "$FILE_PATH" ]] && command -v gwenview >/dev/null 2>&1; then
+      exec gwenview "$FILE_PATH"
+    fi
+    ;;
+esac
+
+# file:///path/to/file#L10 또는 #L10-L20 형식에서 시작 줄 번호 추출
+LINE=""
+if [[ "$FRAGMENT" =~ ^[Ll]?([0-9]+) ]]; then
+  LINE="${BASH_REMATCH[1]}"
+fi
+
+if [[ -n "$LINE" && -f "$FILE_PATH" ]]; then
+  exec /usr/bin/zed "${FILE_PATH}:${LINE}"
+fi
+
+exec "$HOME/.local/bin/zed" "$FILE_PATH"

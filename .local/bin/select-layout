@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 어떤 경우에도 종료 시 default 키모드로 즉시 복귀 보장
+trap 'mmsg dispatch setkeymode,default >/dev/null 2>&1 || true' EXIT
+mmsg dispatch setkeymode,default >/dev/null 2>&1 || true
+
+LIB_MANGO="${XDG_CONFIG_HOME:-$HOME/.config}/mango/scripts/lib_mango.sh"
+[[ -r "$LIB_MANGO" ]] || LIB_MANGO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/config/mango/scripts/lib_mango.sh"
+# shellcheck source=../config/mango/scripts/lib_mango.sh
+source "$LIB_MANGO"
+
+# MangoWC 레이아웃 즉시 선택 및 center_tile 스마트 중앙 배치
+layout="${1:-}"
+
+if [[ -n "$layout" ]]; then
+    if [[ "$layout" == "center_tile" ]]; then
+        focused_info="$(mmsg get focusing-client 2>/dev/null || true)"
+        focused_id="$(echo "$focused_info" | jq -r '.id // empty' 2>/dev/null || true)"
+        is_floating="$(echo "$focused_info" | jq -r '.is_floating // false' 2>/dev/null || echo "false")"
+
+        mmsg dispatch setlayout,center_tile >/dev/null 2>&1 || true
+
+        if [[ "$is_floating" != "true" && -n "$focused_id" ]]; then
+            sleep 0.04
+            mon_cx="$(mango_active_monitor_center_x "2560")"
+            cur_geom="$(mmsg get client "$focused_id" 2>/dev/null | jq -c '{x, width}' 2>/dev/null || true)"
+
+            if [[ -n "$cur_geom" ]]; then
+                is_centered="$(echo "$cur_geom" | jq -r --argjson mcx "${mon_cx:-2560}" '((.x + .width / 2) - $mcx | length) < 60' 2>/dev/null || echo "false")"
+                if [[ "$is_centered" != "true" ]]; then
+                    mmsg dispatch focusid client,"$focused_id" >/dev/null 2>&1 || true
+                    mmsg dispatch zoom >/dev/null 2>&1 || true
+                fi
+            fi
+
+            mmsg dispatch focusid client,"$focused_id" >/dev/null 2>&1 || true
+        fi
+    else
+        mmsg dispatch setlayout,"$layout" >/dev/null 2>&1 || true
+    fi
+fi

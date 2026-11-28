@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# 🔄 MangoWC 레이아웃 1:1 대응 변환 & 타일 좌우 반전 스크립트
+# ==============================================================================
+set -euo pipefail
+
+# 종료 시 항상 default 키모드로 복귀 보장
+trap 'mmsg dispatch setkeymode,default >/dev/null 2>&1 || true' EXIT
+mmsg dispatch setkeymode,default >/dev/null 2>&1 || true
+
+LIB_MANGO="${XDG_CONFIG_HOME:-$HOME/.config}/mango/scripts/lib_mango.sh"
+[[ -r "$LIB_MANGO" ]] || LIB_MANGO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/config/mango/scripts/lib_mango.sh"
+# shellcheck source=../config/mango/scripts/lib_mango.sh
+source "$LIB_MANGO"
+
+action="${1:-}"
+
+# 현재 활성 태그의 레이아웃 심볼 조회
+active_layout="$(mango_active_layout)"
+
+if [[ -z "$active_layout" ]]; then
+    exit 0
+fi
+
+target_layout=""
+
+case "$action" in
+    vertical|v)
+        # 1:1 대응되는 버티컬/가로 레이아웃 상호 토글
+        case "$active_layout" in
+            T)  target_layout="vertical_tile" ;;
+            VT) target_layout="tile" ;;
+            S)  target_layout="vertical_scroller" ;;
+            VS) target_layout="scroller" ;;
+            G)  target_layout="vertical_grid" ;;
+            VG) target_layout="grid" ;;
+            K)  target_layout="vertical_deck" ;;
+            VK) target_layout="deck" ;;
+            F)  target_layout="vertical_fair" ;;
+            VF) target_layout="fair" ;;
+            *)
+                # 1:1 대응이 없는 레이아웃(center_tile, monocle, dwindle, right_tile 등)은 유지
+                ;;
+        esac
+        ;;
+    reverse|r)
+        # 타일 좌우 방향 전환 (Master 영역 좌우 반전)
+        case "$active_layout" in
+            T)  target_layout="right_tile" ;;
+            RT) target_layout="tile" ;;
+            *)
+                # 타일 모드가 아닌 경우 유지
+                ;;
+        esac
+        ;;
+esac
+
+if [[ -n "$target_layout" ]]; then
+    mmsg dispatch setlayout,"$target_layout" >/dev/null 2>&1 || true
+fi

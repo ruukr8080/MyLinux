@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RICE_BIN="${RICE_BIN:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+
+if [ $# -eq 1 ] && [ -f "$1" ]; then
+    enc=$(file -b --mime-encoding "$1" 2>/dev/null || true)
+    if [ "$enc" = "binary" ]; then
+        exec "$RICE_BIN/zhex" "$1"
+    fi
+fi
+
+exec /usr/bin/zed "$@"

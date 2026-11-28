@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+PID_FILE="$RUNTIME_DIR/voice_stt.pid"
+WAV_FILE="$RUNTIME_DIR/voice_stt.wav"
+PYTHON_BIN="$HOME/.local/share/voice-stt/.venv/bin/python"
+[ -x "$PYTHON_BIN" ] || PYTHON_BIN="$HOME/.rice-dev/share/voice-stt/.venv/bin/python"
+TRANSCRIBE_PY="$HOME/.local/share/voice-stt/transcribe.py"
+MIC_NODE="${VOICE_STT_MIC:-@DEFAULT_AUDIO_SOURCE@}"
+
+if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    REC_PID=$(cat "$PID_FILE")
+    kill -INT "$REC_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        kill -0 "$REC_PID" 2>/dev/null || break
+        sleep 0.05
+    done
+    rm -f "$PID_FILE"
+
+    notify-send -t 2000 -a "Voice STT" "음성 변환 중..." "잠시만 기다려 주세요." 2>/dev/null || true
+
+    TEXT=$("$PYTHON_BIN" "$TRANSCRIBE_PY" "$WAV_FILE" 2>/dev/null || true)
+    rm -f "$WAV_FILE"
+
+    if [ -n "$TEXT" ]; then
+        printf '%s' "$TEXT" | wl-copy
+        notify-send -t 4000 -a "Voice STT" "인식 완료 (클립보드 복사됨)" "$TEXT" 2>/dev/null || true
+    else
+        notify-send -t 2500 -a "Voice STT" "인식된 음성이 없습니다" 2>/dev/null || true
+    fi
+else
+    rm -f "$WAV_FILE" "$PID_FILE"
+    wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0 2>/dev/null || true
+    nohup pw-record --target "$MIC_NODE" --rate 16000 --channels 1 "$WAV_FILE" >/dev/null 2>&1 &
+    echo $! > "$PID_FILE"
+    notify-send -t 3000 -a "Voice STT" "음성 녹음 시작" "다시 SUPER+CTRL+SHIFT+V를 누르면 텍스트로 변환합니다." 2>/dev/null || true
+fi

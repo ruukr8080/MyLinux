@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RICE_BIN="${RICE_BIN:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+exec "$RICE_BIN/rice-shell" ipc cheatsheet toggle

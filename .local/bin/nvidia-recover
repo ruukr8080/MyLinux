@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# NVIDIA RTX 2080 Ti 절전/DPMS 복귀 후 5120x2160 @ 120Hz 출력 복구
+
+# 1. wlr-randr로 5120x2160 @ 120Hz 출력 재활성화
+if command -v wlr-randr >/dev/null 2>&1; then
+    while IFS= read -r output; do
+        [[ -n "$output" ]] || continue
+        wlr-randr --output "$output" --off || true
+        sleep 0.3
+        wlr-randr --output "$output" --on --mode 5120x2160@120Hz || wlr-randr --output "$output" --on || true
+    done < <(wlr-randr | awk '/^[^[:space:]]/ {print $1}')
+elif command -v mmsg >/dev/null 2>&1; then
+    mmsg dispatch reload_config || true
+fi

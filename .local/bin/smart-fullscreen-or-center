@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Smart Fullscreen or Center Tile Promote
+# - center_tile(CT) 레이아웃에서 중앙이 아닌 타일이면 zoom으로 중앙 승격
+# - 그 외(이미 중앙, 플로팅, 다른 레이아웃)에는 togglefullscreen 수행
+
+LIB_MANGO="${XDG_CONFIG_HOME:-$HOME/.config}/mango/scripts/lib_mango.sh"
+[[ -r "$LIB_MANGO" ]] || LIB_MANGO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/config/mango/scripts/lib_mango.sh"
+# shellcheck source=../config/mango/scripts/lib_mango.sh
+source "$LIB_MANGO"
+
+mon_info="$(mango_active_monitor_json)"
+if [[ -z "$mon_info" ]]; then
+    mmsg dispatch togglefullscreen
+    exit 0
+fi
+
+mon_cx="$(echo "$mon_info" | jq -r '(.x + .width / 2)')"
+active_tag_layout="$(echo "$mon_info" | jq -r '.tags[] | select(.is_active==true) | .layout' | head -n 1 || true)"
+
+if [[ "$active_tag_layout" != "CT" && "$active_tag_layout" != "center_tile" ]]; then
+    mmsg dispatch togglefullscreen
+    exit 0
+fi
+
+client_info="$(mmsg get focusing-client 2>/dev/null || true)"
+if [[ -z "$client_info" || "$client_info" == *"error"* ]]; then
+    client_info="$(mmsg get all-clients 2>/dev/null | jq -c '.clients[] | select(.is_focused==true)' | head -n 1 || true)"
+fi
+
+if [[ -z "$client_info" || "$client_info" == *"error"* ]]; then
+    mmsg dispatch togglefullscreen
+    exit 0
+fi
+
+is_floating="$(echo "$client_info" | jq -r '.is_floating')"
+is_fullscreen="$(echo "$client_info" | jq -r '.is_fullscreen')"
+
+if [[ "$is_floating" == "true" || "$is_fullscreen" == "true" ]]; then
+    mmsg dispatch togglefullscreen
+    exit 0
+fi
+
+client_cx="$(echo "$client_info" | jq -r '(.x + .width / 2)')"
+diff_status="$(awk -v c="$client_cx" -v m="$mon_cx" 'BEGIN { d = c - m; if (d < 0) d = -d; print (d < 60) ? "CENTER" : "NOT_CENTER" }')"
+
+if [[ "$diff_status" == "NOT_CENTER" ]]; then
+    mmsg dispatch zoom
+else
+    mmsg dispatch togglefullscreen
+fi

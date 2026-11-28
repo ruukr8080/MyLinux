@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RICE_BIN="${RICE_BIN:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+RICE_SHELL_BIN="$RICE_BIN/rice-shell"
+CAP_FILE="/tmp/screen-zoom-cap.png"
+
+# 이미 돋보기가 켜져 있으면 토글로 닫기
+if pgrep -f "[r]ice-shell zoom" >/dev/null 2>&1; then
+    pkill -f "[r]ice-shell zoom" 2>/dev/null || true
+    exit 0
+fi
+
+grim "$CAP_FILE"
+exec "$RICE_SHELL_BIN" zoom

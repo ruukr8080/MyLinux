@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DUMP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/zhex-dumps"
+mkdir -p "$DUMP_DIR"
+
+# Remove dumps whose original source file was deleted
+for f in "$DUMP_DIR"/*.dump.txt; do
+    [ -e "$f" ] || break
+    src=$(sed -n '1s/^=== File: \(.*\) ===$/\1/p' "$f")
+    if [ -n "$src" ] && [ ! -e "$src" ]; then
+        rm -f "$f"
+    fi
+done
+
+if [ $# -lt 1 ]; then
+    echo "Usage: zhex <binary-file>" >&2
+    exit 1
+fi
+
+target=$(realpath "$1" 2>/dev/null || printf '%s' "$1")
+if [ ! -e "$target" ]; then
+    echo "zhex: file not found: $target" >&2
+    exit 1
+fi
+
+base="$(basename "$target")"
+hash="$(printf '%s' "$target" | sha256sum | cut -c1-8)"
+out="$DUMP_DIR/${base}.${hash}.dump.txt"
+
+{
+    echo "=== File: $target ==="
+    file -b "$target" 2>/dev/null || true
+    echo ""
+
+    if file -b "$target" 2>/dev/null | grep -q "^ELF"; then
+        if command -v readelf >/dev/null 2>&1; then
+            echo "=== ELF Header & Sections (readelf -hS) ==="
+            readelf -hS "$target" 2>/dev/null || true
+            echo ""
+        fi
+        if command -v nm >/dev/null 2>&1; then
+            echo "=== Dynamic Symbols (nm -D) ==="
+            (nm -D --defined-only "$target" 2>/dev/null || true) | sed -n '1,100p'
+            echo ""
+        fi
+    fi
+
+    echo "=== Hex + ASCII Dump (hexdump -C, first 128KB) ==="
+    hexdump -C -n 131072 "$target"
+} > "$out"
+
+exec /usr/bin/zed "$out"
