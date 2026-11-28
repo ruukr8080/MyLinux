@@ -1,0 +1,703 @@
+use crate::apps::{AppEntry, resolve_icon_path};
+use crate::renderer::{IconItem, TextAlign, TextItem};
+use crate::state::DomainState;
+use crate::state::apps_state::AppsViewMode;
+use crate::theme;
+use crate::ui::tabs::TabDrawCtx;
+use crate::ui::{ClickAction, HitBox, UiFrame, selection_range_for_display};
+
+pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
+    let s = ctx.s;
+    let ui = ctx.ui;
+    let avail_w = ctx.avail_w;
+    let body_x = ctx.body_x;
+    let body_y = ctx.body_y;
+    let body_h = ctx.body_h;
+    let glass_card_bg = ctx.glass_card_bg;
+    let focused = ctx.focused;
+    let cursor_vis = ctx.cursor_vis;
+    let cursor_bar_col = ctx.cursor_bar_col;
+    let sel_bg_col = ctx.sel_bg_col;
+    let ime_preedit = ctx.ime_preedit;
+    let capsules = &mut *ctx.capsules;
+    let icons = &mut *ctx.icons;
+    let texts = &mut *ctx.texts;
+    let hitboxes = &mut *ctx.hitboxes;
+    let measurer = &mut *ctx.measurer;
+    let desired_ime_rect_ref = &mut *ctx.desired_ime_rect;
+    let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
+        .with_hover_t(domain.drawer.anim_hover_t);
+
+    let search_h = 36.0 * s * ui;
+    let search_fs = 13.0 * s * ui;
+
+    // 우측 Intent UI Toggle Group: [ 󰕰 Grid | 󰉹 List ]
+    let tg_gap = 8.0 * s;
+    let tg_w = (128.0 * s * ui).min(avail_w * 0.42).max(96.0 * s);
+    let search_w = (avail_w - tg_w - tg_gap).max(120.0 * s);
+    let tg_x = body_x + search_w + tg_gap;
+    let tg_half_w = tg_w * 0.5;
+    let is_grid = domain.apps.view_mode == AppsViewMode::Grid;
+    let is_light = domain.theme.theme.is_light > 0.5;
+    let tg_border = if is_light {
+        [0.0, 0.0, 0.0, 0.12]
+    } else {
+        [1.0, 1.0, 1.0, 0.14]
+    };
+
+    // 검색 입력창
+    ui_frame.surface(
+        body_x,
+        body_y,
+        search_w,
+        search_h,
+        ui_frame.radius_sm,
+        ui_frame.border_w,
+        glass_card_bg,
+        domain.theme.theme.hairline_border,
+        domain.drawer.anim_focus_t,
+        0.0,
+    );
+
+    // Toggle Group 외곽 컨테이너
+    ui_frame.surface(
+        tg_x,
+        body_y,
+        tg_w,
+        search_h,
+        8.0 * s,
+        1.0 * s,
+        glass_card_bg,
+        tg_border,
+        0.0,
+        0.0,
+    );
+    // 슬라이딩 활성 세그먼트 배경 (Grid = 좌측 0, List = 우측 1)
+    let view_t = domain.drawer.anim_apps_view_t.clamp(0.0, 1.0);
+    let active_seg_x = tg_x + (1.0 - view_t) * tg_half_w;
+    ui_frame.surface(
+        active_seg_x + 2.0 * s,
+        body_y + 2.0 * s,
+        tg_half_w - 4.0 * s,
+        search_h - 4.0 * s,
+        6.0 * s,
+        0.0,
+        domain.theme.theme.bg_surface_high,
+        tg_border,
+        0.25,
+        0.0,
+    );
+    // 중앙 1px 세로 구분선 (Intent UI Toggle Group 시그니처)
+    ui_frame.surface(
+        tg_x + tg_half_w - 0.5 * s,
+        body_y + 1.0 * s,
+        1.0 * s,
+        search_h - 2.0 * s,
+        0.0,
+        0.0,
+        tg_border,
+        [0.0; 4],
+        0.0,
+        0.0,
+    );
+    let tg_fs = (11.2 * s * ui).clamp(9.5 * s, search_h * 0.42);
+    for (seg_idx, (lbl, target_grid)) in [("󰕰 Grid", true), ("󰉹 List", false)].into_iter().enumerate() {
+        let sx = tg_x + (seg_idx as f32) * tg_half_w;
+        let active = is_grid == target_grid;
+        let act = ClickAction::AppsSetViewMode(target_grid);
+        let hov_f = ui_frame.hover_factor(act, false);
+        if !active && hov_f > 0.01 {
+            ui_frame.surface(
+                sx + 2.0 * s,
+                body_y + 2.0 * s,
+                tg_half_w - 4.0 * s,
+                search_h - 4.0 * s,
+                6.0 * s,
+                0.0,
+                domain.theme.theme.bg_elevated,
+                [0.0; 4],
+                0.0,
+                hov_f,
+            );
+        }
+        texts.push(TextItem {
+            spans: Vec::new(),
+            text: lbl.to_string(),
+            left: sx,
+            top: body_y + (search_h - tg_fs * 1.25) * 0.5,
+            width: tg_half_w,
+            height: search_h,
+            font_size: tg_fs,
+            color: if active {
+                domain.theme.theme.text_primary
+            } else {
+                domain.theme.theme.text_secondary
+            },
+            bold: active,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+        ui_frame.hitbox_px(sx, body_y, tg_half_w, search_h, act);
+    }
+
+    let list_y = body_y + search_h + (8.0 * s);
+    let list_h = (body_y + body_h - list_y).max(60.0 * s);
+    let name_fs = 13.0 * s * ui;
+    let comment_fs = (10.5 * s * ui.sqrt()).clamp(10.5 * s, 16.0 * s);
+    let icon_px = (domain.theme.theme.icon_size * 1.5).clamp(20.0, 40.0) * s;
+    let row_h = (16.0 * s + name_fs * 1.35 + comment_fs * 1.35)
+        .max(icon_px + 12.0 * s)
+        .max(46.0 * s);
+    let row_gap = 0.0;
+
+    // Grid 모드 메트릭
+    let grid_gap = 8.0 * s;
+    let grid_cols = ((avail_w / (118.0 * s)).floor() as usize).clamp(3, 6);
+    domain.apps.last_grid_cols = grid_cols;
+    let tile_w = (avail_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
+    let grid_icon_px = (34.0 * s * ui.min(1.25)).clamp(26.0 * s, 44.0 * s);
+    let tile_h = (grid_icon_px + 42.0 * s * ui).clamp(78.0 * s, 118.0 * s);
+    let grid_vis_rows = ((list_h / (tile_h + grid_gap)).floor() as usize).max(1);
+    let grid_page_cap = grid_cols * grid_vis_rows;
+
+    if domain.apps.cached_icon_theme != domain.theme.theme.icon_theme {
+        domain.apps.icon_path_cache.clear();
+        measurer.clear_icon_cache();
+        domain.apps.cached_icon_theme = domain.theme.theme.icon_theme.clone();
+    }
+    let max_list_rows = ((list_h / (row_h + row_gap)).floor() as usize).max(1);
+    let vis_capacity = if is_grid { grid_page_cap } else { max_list_rows };
+
+    let (total_filtered, sel_idx, scroll_idx, filtered) = {
+        let all_filtered = domain.apps.filtered(ime_preedit);
+        let total = all_filtered.len();
+        let (sel, scr) = if total == 0 {
+            (0, 0)
+        } else {
+            let sel = domain.apps.selected.min(total - 1);
+            let mut scr = domain.apps.scroll;
+            if is_grid {
+                // 행 단위 정렬 스크롤
+                scr = (scr / grid_cols) * grid_cols;
+                if sel < scr {
+                    scr = (sel / grid_cols) * grid_cols;
+                } else if sel >= scr + grid_page_cap {
+                    let sel_row = sel / grid_cols;
+                    scr = sel_row.saturating_sub(grid_vis_rows - 1) * grid_cols;
+                }
+                let max_scr = total.saturating_sub(grid_page_cap);
+                scr = scr.min(max_scr);
+            } else {
+                if sel < scr {
+                    scr = sel;
+                } else if sel >= scr + max_list_rows {
+                    scr = sel + 1 - max_list_rows;
+                }
+                scr = scr.min(total.saturating_sub(max_list_rows));
+            }
+            (sel, scr)
+        };
+        let items: Vec<(usize, AppEntry)> = all_filtered
+            .into_iter()
+            .skip(scr)
+            .take(vis_capacity)
+            .map(|(orig_idx, a)| (orig_idx, a.clone()))
+            .collect();
+        (total, sel, scr, items)
+    };
+    domain.apps.selected = sel_idx;
+    domain.apps.scroll = scroll_idx;
+
+    let query_is_empty = domain.apps.input.text.is_empty() && ime_preedit.is_empty();
+    let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
+    let count_w = 36.0 * s;
+    let search_text_left = body_x + (12.0 * s);
+    let search_text_w = (search_w - count_w - 20.0 * s).max(60.0 * s);
+    domain.drawer.active_input_box = Some((
+        search_text_left,
+        search_text_top,
+        search_text_w,
+        search_h,
+        search_fs,
+    ));
+    let (search_text, search_cursor_byte) = if query_is_empty {
+        ("Filter applications...".to_string(), 0)
+    } else {
+        rice_input::format_input_text(&domain.apps.input.text, domain.apps.input.cursor, ime_preedit)
+    };
+    if !query_is_empty
+        && let Some((sel_s, sel_e)) = selection_range_for_display(&domain.apps.input, ime_preedit)
+    {
+        let rects = measurer.measure_selection_range_rects(
+            &search_text,
+            search_text_w,
+            search_h,
+            search_fs,
+            sel_s,
+            sel_e,
+        );
+        for [rx, ry, rw, rh] in rects {
+            ui_frame.surface(
+                search_text_left + rx - 2.0 * s,
+                search_text_top + ry,
+                rw + 4.0 * s,
+                rh,
+                3.0 * s,
+                0.0,
+                sel_bg_col,
+                sel_bg_col,
+                0.0,
+                0.0,
+            );
+        }
+    }
+    let (app_cx, app_cy) = if query_is_empty {
+        (-3.0 * s, 0.0)
+    } else {
+        measurer.measure_cursor_offset(
+            &search_text,
+            search_cursor_byte,
+            search_text_w,
+            search_h,
+            search_fs,
+        )
+    };
+    *desired_ime_rect_ref = Some([
+        search_text_left + app_cx.max(0.0),
+        search_text_top + app_cy,
+        2.0 * s,
+        search_fs * 1.25,
+    ]);
+    if focused && (cursor_vis || !ime_preedit.is_empty()) {
+        ui_frame.surface(
+            search_text_left + app_cx,
+            search_text_top + app_cy + search_fs * 0.08,
+            1.5 * s,
+            search_fs * 1.15,
+            0.5 * s,
+            0.0,
+            cursor_bar_col,
+            cursor_bar_col,
+            0.0,
+            0.0,
+        );
+    }
+    texts.push(TextItem {
+        spans: Vec::new(),
+        text: search_text,
+        left: search_text_left,
+        top: body_y + (search_h - search_fs * 1.25) * 0.5,
+        width: search_text_w,
+        height: search_h,
+        font_size: search_fs,
+        color: if query_is_empty {
+            domain.theme.theme.text_secondary
+        } else {
+            domain.theme.theme.text_primary
+        },
+        bold: false,
+        align: TextAlign::Left,
+        clip_y: None,
+    });
+    let count_fs = (11.0 * s * ui).clamp(10.0 * s, 16.0 * s);
+    texts.push(TextItem {
+        spans: Vec::new(),
+        text: format!("{total_filtered}"),
+        left: body_x + search_w - count_w - (6.0 * s),
+        top: body_y + (search_h - count_fs * 1.25) * 0.5,
+        width: count_w,
+        height: search_h,
+        font_size: count_fs,
+        color: domain.theme.theme.text_secondary,
+        bold: false,
+        align: TextAlign::Center,
+        clip_y: None,
+    });
+
+    if total_filtered > vis_capacity {
+        let mut list_scroll_ui = UiFrame::new(s, &domain.theme.theme, None);
+        list_scroll_ui.scroll_indicator(
+            body_x + avail_w,
+            list_y,
+            list_h,
+            total_filtered,
+            vis_capacity,
+            domain.apps.scroll,
+        );
+        capsules.extend(list_scroll_ui.capsules);
+    }
+
+    if filtered.is_empty() {
+        let e_title_fs = (14.0 * s * ui).clamp(12.0 * s, 22.0 * s);
+        let e_sub_fs = (11.5 * s * ui).clamp(10.0 * s, 18.0 * s);
+        let ey = list_y + (list_h - (e_title_fs * 1.4 + e_sub_fs * 1.4)) * 0.42;
+        texts.push(TextItem {
+            spans: Vec::new(),
+            text: "No matching applications".to_string(),
+            left: body_x,
+            top: ey,
+            width: avail_w,
+            height: e_title_fs * 1.4,
+            font_size: e_title_fs,
+            color: domain.theme.theme.text_primary,
+            bold: false,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+        texts.push(TextItem {
+            spans: Vec::new(),
+            text: "Try another keyword or Backspace to clear".to_string(),
+            left: body_x,
+            top: ey + e_title_fs * 1.4 + 4.0 * s,
+            width: avail_w,
+            height: e_sub_fs * 1.4,
+            font_size: e_sub_fs,
+            color: domain.theme.theme.text_secondary,
+            bold: false,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+        capsules.extend(ui_frame.capsules.drain(..));
+        texts.extend(ui_frame.texts.drain(..));
+        hitboxes.extend(ui_frame.hitboxes.drain(..));
+        return;
+    }
+
+    if is_grid {
+        // ── GRID VIEW MODE ──
+        let g_name_fs = (11.2 * s * ui).clamp(10.0 * s, 14.0 * s);
+        for (vis_idx, (orig_idx, app)) in filtered.into_iter().enumerate() {
+            let col = vis_idx % grid_cols;
+            let row = vis_idx / grid_cols;
+            let tx = body_x + (col as f32) * (tile_w + grid_gap);
+            let ty = list_y + (row as f32) * (tile_h + grid_gap);
+            let is_sel = (domain.apps.scroll + vis_idx) == domain.apps.selected;
+            let action = ClickAction::LaunchApp(orig_idx);
+            let hover_f = ui_frame.hover_factor(action, false);
+
+            ui_frame.surface(
+                tx,
+                ty,
+                tile_w,
+                tile_h,
+                12.0 * s,
+                1.0 * s,
+                if is_sel {
+                    domain.theme.theme.bg_surface_high
+                } else {
+                    glass_card_bg
+                },
+                if is_sel {
+                    [
+                        domain.theme.theme.accent[0],
+                        domain.theme.theme.accent[1],
+                        domain.theme.theme.accent[2],
+                        0.72,
+                    ]
+                } else {
+                    domain.theme.theme.hairline_border
+                },
+                if is_sel { 0.35 } else { 0.0 },
+                hover_f,
+            );
+
+            let icon_path = if app.icon.is_empty() {
+                None
+            } else {
+                let theme_name = &domain.theme.theme.icon_theme;
+                domain
+                    .apps
+                    .icon_path_cache
+                    .entry(app.icon.clone())
+                    .or_insert_with(|| resolve_icon_path(&app.icon, theme_name))
+                    .clone()
+            };
+            let ic_x = tx + (tile_w - grid_icon_px) * 0.5;
+            let ic_y = ty + 14.0 * s;
+            if let Some(path) = icon_path {
+                icons.push(IconItem {
+                    path,
+                    left: ic_x,
+                    top: ic_y,
+                    size: grid_icon_px,
+                });
+            } else {
+                ui_frame.surface(
+                    ic_x,
+                    ic_y,
+                    grid_icon_px,
+                    grid_icon_px,
+                    10.0 * s,
+                    1.0 * s,
+                    domain.theme.theme.bg_elevated,
+                    domain.theme.theme.hairline_border,
+                    0.0,
+                    0.0,
+                );
+                let initial = app
+                    .name
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('A')
+                    .to_uppercase()
+                    .to_string();
+                let mono_fs = (grid_icon_px * 0.46).clamp(12.0 * s, 20.0 * s);
+                texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: initial,
+                    left: ic_x,
+                    top: ic_y + (grid_icon_px - mono_fs * 1.25) * 0.5,
+                    width: grid_icon_px,
+                    height: grid_icon_px,
+                    font_size: mono_fs,
+                    color: domain.theme.theme.text_accent,
+                    bold: true,
+                    align: TextAlign::Center,
+                    clip_y: None,
+                });
+            }
+
+            let short_name: String = if app.name.chars().count() > 14 {
+                format!("{}…", app.name.chars().take(13).collect::<String>().trim_end())
+            } else {
+                app.name
+            };
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: short_name,
+                left: tx + 6.0 * s,
+                top: ic_y + grid_icon_px + 8.0 * s,
+                width: (tile_w - 12.0 * s).max(24.0 * s),
+                height: g_name_fs * 1.4,
+                font_size: g_name_fs,
+                color: if is_sel {
+                    domain.theme.theme.text_accent
+                } else {
+                    domain.theme.theme.text_primary
+                },
+                bold: is_sel,
+                align: TextAlign::Center,
+                clip_y: Some([ty, ty + tile_h - 4.0 * s]),
+            });
+
+            hitboxes.push(HitBox {
+                x: tx / s,
+                y: ty / s,
+                w: tile_w / s,
+                h: tile_h / s,
+                action,
+            });
+        }
+    } else {
+        // ── LIST VIEW MODE ──
+        let divider_col = if is_light {
+            [0.0, 0.0, 0.0, 0.06]
+        } else {
+            theme::srgb_hex_to_linear(0x37, 0x37, 0x3D, 0.38)
+        };
+        let icon_slot_left = body_x + (12.0 * s);
+        let text_left = icon_slot_left + icon_px + (10.0 * s);
+        let text_w = (avail_w - ((12.0 * s) + icon_px + (24.0 * s))).max(60.0 * s);
+
+        let max_vis_f = (filtered.len().saturating_sub(1)) as f32;
+        let sel_vis = domain.drawer.anim_app_sel_vis.clamp(0.0, max_vis_f);
+        let sel_ry = list_y + sel_vis * (row_h + row_gap);
+        ui_frame.surface(
+            body_x,
+            sel_ry + 1.0 * s,
+            avail_w,
+            row_h - 2.0 * s,
+            8.0 * s,
+            1.0 * s,
+            domain.theme.theme.bg_surface_high,
+            domain.theme.theme.hairline_border,
+            0.25,
+            0.0,
+        );
+        let bar_h = (row_h * 0.46).max(16.0 * s);
+        ui_frame.surface(
+            body_x + 3.0 * s,
+            sel_ry + (row_h - bar_h) * 0.5,
+            3.0 * s,
+            bar_h,
+            1.5 * s,
+            0.0,
+            [
+                domain.theme.theme.accent[0],
+                domain.theme.theme.accent[1],
+                domain.theme.theme.accent[2],
+                0.95,
+            ],
+            [0.0; 4],
+            0.0,
+            0.0,
+        );
+        let hint_w = 24.0 * s;
+        let hint_h = 20.0 * s;
+        let hint_x = body_x + avail_w - hint_w - 10.0 * s;
+        let hint_y = sel_ry + (row_h - hint_h) * 0.5;
+        ui_frame.surface(
+            hint_x,
+            hint_y,
+            hint_w,
+            hint_h,
+            6.0 * s,
+            1.0 * s,
+            domain.theme.theme.bg_elevated,
+            domain.theme.theme.hairline_border,
+            0.0,
+            0.0,
+        );
+        texts.push(TextItem {
+            spans: Vec::new(),
+            text: "↵".to_string(),
+            left: hint_x,
+            top: hint_y + (hint_h - 11.0 * s * 1.25) * 0.5,
+            width: hint_w,
+            height: hint_h,
+            font_size: 11.0 * s,
+            color: domain.theme.theme.text_accent,
+            bold: true,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+
+        for (vis_idx, (orig_idx, app)) in filtered.into_iter().enumerate() {
+            let ry = list_y + (vis_idx as f32) * (row_h + row_gap);
+            let is_sel = (domain.apps.scroll + vis_idx) == domain.apps.selected;
+            let action = ClickAction::LaunchApp(orig_idx);
+            let hover_f = ui_frame.hover_factor(action, false);
+
+            if !is_sel && hover_f > 0.01 {
+                ui_frame.surface(
+                    body_x,
+                    ry + 1.0 * s,
+                    avail_w,
+                    row_h - 2.0 * s,
+                    8.0 * s,
+                    0.0,
+                    domain.theme.theme.bg_elevated,
+                    domain.theme.theme.hairline_border,
+                    0.0,
+                    hover_f,
+                );
+            } else if !is_sel {
+                ui_frame.surface(
+                    body_x + (8.0 * s),
+                    ry + row_h - 1.0 * s,
+                    avail_w - (16.0 * s),
+                    1.0 * s,
+                    0.0,
+                    0.0,
+                    divider_col,
+                    divider_col,
+                    0.0,
+                    0.0,
+                );
+            }
+
+            let icon_path = if app.icon.is_empty() {
+                None
+            } else {
+                let theme_name = &domain.theme.theme.icon_theme;
+                domain
+                    .apps
+                    .icon_path_cache
+                    .entry(app.icon.clone())
+                    .or_insert_with(|| resolve_icon_path(&app.icon, theme_name))
+                    .clone()
+            };
+            if let Some(path) = icon_path {
+                icons.push(IconItem {
+                    path,
+                    left: icon_slot_left,
+                    top: ry + (row_h - icon_px) * 0.5,
+                    size: icon_px,
+                });
+            } else {
+                let badge_y = ry + (row_h - icon_px) * 0.5;
+                ui_frame.surface(
+                    icon_slot_left,
+                    badge_y,
+                    icon_px,
+                    icon_px,
+                    8.0 * s,
+                    1.0 * s,
+                    domain.theme.theme.bg_elevated,
+                    domain.theme.theme.hairline_border,
+                    0.0,
+                    0.0,
+                );
+                let initial = app
+                    .name
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('A')
+                    .to_uppercase()
+                    .to_string();
+                let mono_fs = (icon_px * 0.48).clamp(11.0 * s, 18.0 * s);
+                texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: initial,
+                    left: icon_slot_left,
+                    top: badge_y + (icon_px - mono_fs * 1.25) * 0.5,
+                    width: icon_px,
+                    height: icon_px,
+                    font_size: mono_fs,
+                    color: domain.theme.theme.text_accent,
+                    bold: true,
+                    align: TextAlign::Center,
+                    clip_y: None,
+                });
+            }
+            let row_text_w = if is_sel {
+                (text_w - 36.0 * s).max(60.0 * s)
+            } else {
+                text_w
+            };
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: app.name,
+                left: text_left,
+                top: ry + (7.0 * s),
+                width: row_text_w,
+                height: name_fs * 1.35,
+                font_size: name_fs,
+                color: if is_sel {
+                    domain.theme.theme.text_accent
+                } else {
+                    domain.theme.theme.text_primary
+                },
+                bold: is_sel,
+                align: TextAlign::Left,
+                clip_y: None,
+            });
+            if !app.comment.is_empty() {
+                texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: app.comment,
+                    left: text_left,
+                    top: ry + (7.0 * s) + name_fs * 1.30,
+                    width: row_text_w,
+                    height: comment_fs * 1.35,
+                    font_size: comment_fs,
+                    color: domain.theme.theme.text_secondary,
+                    bold: false,
+                    align: TextAlign::Left,
+                    clip_y: None,
+                });
+            }
+
+            hitboxes.push(HitBox {
+                x: body_x / s,
+                y: ry / s,
+                w: avail_w / s,
+                h: row_h / s,
+                action,
+            });
+        }
+    }
+    capsules.extend(ui_frame.capsules.drain(..));
+    texts.extend(ui_frame.texts.drain(..));
+    hitboxes.extend(ui_frame.hitboxes.drain(..));
+}
