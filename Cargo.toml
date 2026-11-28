@@ -1,0 +1,9 @@
+[package]
+name = "keymap41"
+version = "0.1.0"
+edition = "2024"
+description = "Corne v4 (QMK) x MangoWC OS/WM keymap single-source-of-truth validator & generator"
+
+[[bin]]
+name = "41keymap"
+path = "src/main.rs"
