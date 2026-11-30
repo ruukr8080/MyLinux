@@ -69,11 +69,46 @@ pub struct TextItem {
     pub clip_y: Option<[f32; 2]>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IconSource {
+    File(PathBuf),
+    Lucide { name: &'static str, color: u32 },
+}
+
 pub struct IconItem {
-    pub path: PathBuf,
+    pub source: IconSource,
     pub left: f32,
     pub top: f32,
     pub size: f32,
+}
+
+impl IconItem {
+    pub fn from_file(path: PathBuf, left: f32, top: f32, size: f32) -> Self {
+        Self {
+            source: IconSource::File(path),
+            left,
+            top,
+            size,
+        }
+    }
+
+    pub fn lucide(
+        name: &'static str,
+        color: glyphon::Color,
+        left: f32,
+        top: f32,
+        size: f32,
+    ) -> Self {
+        Self {
+            source: IconSource::Lucide {
+                name,
+                color: crate::ui::lucide::color_to_u32(color),
+            },
+            left,
+            top,
+            size,
+        }
+    }
 }
 
 #[repr(C)]
@@ -131,13 +166,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 pub struct GlassRenderer {
     // Text rendering (glyphon + cosmic-text) — dropped before surface/device
     text_renderer: TextRenderer,
+    overlay_text_renderer: TextRenderer,
     atlas: TextAtlas,
     viewport: Viewport,
     swash_cache: SwashCache,
     font_system: FontSystem,
 
     // Icon rendering — dropped before surface/device
-    icon_cache: HashMap<(PathBuf, u32), Option<wgpu::BindGroup>>,
+    icon_cache: HashMap<(IconSource, u32), Option<wgpu::BindGroup>>,
     icon_sampler: wgpu::Sampler,
     icon_bind_group_layout: wgpu::BindGroupLayout,
     icon_pipeline: wgpu::RenderPipeline,
@@ -392,6 +428,8 @@ impl GlassRenderer {
         let mut atlas = TextAtlas::new(&device, &queue, &cache, format);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
+        let overlay_text_renderer =
+            TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
         let icon_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("icon_shader"),
@@ -486,6 +524,7 @@ impl GlassRenderer {
             viewport,
             atlas,
             text_renderer,
+            overlay_text_renderer,
             pointer_pos: [-1000.0, -1000.0],
         })
     }
@@ -767,24 +806,10 @@ impl GlassRenderer {
         icons: &[IconItem],
         texts: &[TextItem],
     ) -> Result<(), String> {
-        let globals = GlobalsUniform {
-            viewport_size: [self.config.width as f32, self.config.height as f32],
-            specular_strength: theme.specular_strength,
-            is_light: theme.is_light,
-            pointer_pos: self.pointer_pos,
-            _pad: [0.0, 0.0],
-        };
-        self.queue
-            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        self.render_with_overlay(theme, capsules, icons, texts, &[], &[], &[])
+    }
 
-        self.viewport.update(
-            &self.queue,
-            glyphon::Resolution {
-                width: self.config.width,
-                height: self.config.height,
-            },
-        );
-
+    fn build_text_buffers(&mut self, texts: &[TextItem]) -> Vec<Buffer> {
         let mut buffers = Vec::with_capacity(texts.len());
         for item in texts {
             let mut buf = Buffer::new(
@@ -829,35 +854,121 @@ impl GlassRenderer {
             buf.shape_until_scroll(&mut self.font_system, false);
             buffers.push(buf);
         }
+        buffers
+    }
 
-        let text_areas: Vec<TextArea> = texts
-            .iter()
-            .zip(buffers.iter())
-            .map(|(item, buf)| {
-                let raw_top = item.top as i32;
-                let raw_bottom = (item.top + item.height) as i32;
-                let (bound_top, bound_bottom) = if let Some([min_y, max_y]) = item.clip_y {
-                    (raw_top.max(min_y as i32), raw_bottom.min(max_y as i32))
-                } else {
-                    (raw_top, raw_bottom)
-                };
-                TextArea {
-                    buffer: buf,
-                    left: item.left,
-                    top: item.top,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: item.left as i32,
-                        top: bound_top,
-                        right: (item.left + item.width) as i32,
-                        bottom: bound_bottom.max(bound_top),
-                    },
-                    default_color: item.color,
-                    custom_glyphs: &[],
+    fn prepare_icon_batch(
+        &mut self,
+        icons: &[IconItem],
+        label: &str,
+    ) -> (Option<wgpu::Buffer>, Vec<(IconSource, u32)>) {
+        let mut icon_instances: Vec<IconInstance> = Vec::with_capacity(icons.len());
+        let mut icon_keys: Vec<(IconSource, u32)> = Vec::with_capacity(icons.len());
+        for item in icons {
+            let (target_px, cache_px) = match &item.source {
+                IconSource::File(path) => {
+                    let px = (item.size.round().max(16.0) as u32).clamp(16, 256);
+                    let key_px = if path.extension().and_then(|e| e.to_str()) == Some("svg") {
+                        px
+                    } else {
+                        0
+                    };
+                    (px, key_px)
                 }
-            })
-            .collect();
+                IconSource::Lucide { .. } => {
+                    let px = (item.size.round().max(10.0) as u32).clamp(10, 256);
+                    (px, px)
+                }
+            };
+            let cache_key = (item.source.clone(), cache_px);
+            if !self.icon_cache.contains_key(&cache_key) {
+                let bg = self.load_icon_bind_group(&item.source, target_px);
+                self.icon_cache.insert(cache_key.clone(), bg);
+            }
+            if matches!(self.icon_cache.get(&cache_key), Some(Some(_))) {
+                icon_instances.push(IconInstance {
+                    rect: [item.left, item.top, item.size, item.size],
+                });
+                icon_keys.push(cache_key);
+            }
+        }
 
+        let icon_buffer = if !icon_instances.is_empty() {
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytemuck::cast_slice(&icon_instances),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+            )
+        } else {
+            None
+        };
+        (icon_buffer, icon_keys)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_overlay(
+        &mut self,
+        theme: &Theme,
+        capsules: &[CapsuleInstance],
+        icons: &[IconItem],
+        texts: &[TextItem],
+        overlay_capsules: &[CapsuleInstance],
+        overlay_icons: &[IconItem],
+        overlay_texts: &[TextItem],
+    ) -> Result<(), String> {
+        let globals = GlobalsUniform {
+            viewport_size: [self.config.width as f32, self.config.height as f32],
+            specular_strength: theme.specular_strength,
+            is_light: theme.is_light,
+            pointer_pos: self.pointer_pos,
+            _pad: [0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+
+        self.viewport.update(
+            &self.queue,
+            glyphon::Resolution {
+                width: self.config.width,
+                height: self.config.height,
+            },
+        );
+
+        fn build_areas<'a>(items: &[TextItem], buffers: &'a [Buffer]) -> Vec<TextArea<'a>> {
+            items
+                .iter()
+                .zip(buffers.iter())
+                .map(|(item, buf)| {
+                    let raw_top = item.top as i32;
+                    let raw_bottom = (item.top + item.height) as i32;
+                    let (bound_top, bound_bottom) = if let Some([min_y, max_y]) = item.clip_y {
+                        (raw_top.max(min_y as i32), raw_bottom.min(max_y as i32))
+                    } else {
+                        (raw_top, raw_bottom)
+                    };
+                    TextArea {
+                        buffer: buf,
+                        left: item.left,
+                        top: item.top,
+                        scale: 1.0,
+                        bounds: TextBounds {
+                            left: item.left as i32,
+                            top: bound_top,
+                            right: (item.left + item.width) as i32,
+                            bottom: bound_bottom.max(bound_top),
+                        },
+                        default_color: item.color,
+                        custom_glyphs: &[],
+                    }
+                })
+                .collect()
+        }
+
+        let buffers = self.build_text_buffers(texts);
+        let text_areas = build_areas(texts, &buffers);
         self.text_renderer
             .prepare(
                 &self.device,
@@ -869,6 +980,24 @@ impl GlassRenderer {
                 &mut self.swash_cache,
             )
             .map_err(|e| format!("text prepare failed: {e:?}"))?;
+
+        let has_overlay =
+            !overlay_capsules.is_empty() || !overlay_icons.is_empty() || !overlay_texts.is_empty();
+        if !overlay_texts.is_empty() {
+            let ov_buffers = self.build_text_buffers(overlay_texts);
+            let ov_areas = build_areas(overlay_texts, &ov_buffers);
+            self.overlay_text_renderer
+                .prepare(
+                    &self.device,
+                    &self.queue,
+                    &mut self.font_system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    ov_areas,
+                    &mut self.swash_cache,
+                )
+                .map_err(|e| format!("overlay text prepare failed: {e:?}"))?;
+        }
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
@@ -889,41 +1018,11 @@ impl GlassRenderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut icon_instances: Vec<IconInstance> = Vec::with_capacity(icons.len());
-        let mut icon_keys: Vec<(PathBuf, u32)> = Vec::with_capacity(icons.len());
-        for item in icons {
-            let target_px = (item.size.round().max(16.0) as u32).clamp(16, 256);
-            let cache_key = (
-                item.path.clone(),
-                if item.path.extension().and_then(|e| e.to_str()) == Some("svg") {
-                    target_px
-                } else {
-                    0
-                },
-            );
-            if !self.icon_cache.contains_key(&cache_key) {
-                let bg = self.load_icon_bind_group(&item.path, target_px);
-                self.icon_cache.insert(cache_key.clone(), bg);
-            }
-            if matches!(self.icon_cache.get(&cache_key), Some(Some(_))) {
-                icon_instances.push(IconInstance {
-                    rect: [item.left, item.top, item.size, item.size],
-                });
-                icon_keys.push(cache_key);
-            }
-        }
-
-        let icon_buffer = if !icon_instances.is_empty() {
-            Some(
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("icon_instances"),
-                        contents: bytemuck::cast_slice(&icon_instances),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-            )
+        let (icon_buffer, icon_keys) = self.prepare_icon_batch(icons, "icon_instances");
+        let (overlay_icon_buffer, overlay_icon_keys) = if !overlay_icons.is_empty() {
+            self.prepare_icon_batch(overlay_icons, "overlay_icon_instances")
         } else {
-            None
+            (None, Vec::new())
         };
 
         let instance_buffer = if !capsules.is_empty() {
@@ -932,6 +1031,19 @@ impl GlassRenderer {
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("capsule_instances"),
                         contents: bytemuck::cast_slice(capsules),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+            )
+        } else {
+            None
+        };
+
+        let overlay_instance_buffer = if !overlay_capsules.is_empty() {
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("overlay_capsule_instances"),
+                        contents: bytemuck::cast_slice(overlay_capsules),
                         usage: wgpu::BufferUsages::VERTEX,
                     }),
             )
@@ -963,6 +1075,7 @@ impl GlassRenderer {
                 multiview_mask: None,
             });
 
+            // 1. Base pass: capsules -> icons -> texts
             if let Some(ref ibuf) = instance_buffer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
@@ -985,6 +1098,34 @@ impl GlassRenderer {
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .map_err(|e| format!("text render failed: {e:?}"))?;
+
+            // 2. Overlay pass: overlay_capsules -> overlay_icons -> overlay_texts
+            if has_overlay {
+                if let Some(ref ibuf) = overlay_instance_buffer {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                    pass.set_vertex_buffer(0, ibuf.slice(..));
+                    pass.draw(0..6, 0..overlay_capsules.len() as u32);
+                }
+
+                if let Some(ref vbuf) = overlay_icon_buffer {
+                    pass.set_pipeline(&self.icon_pipeline);
+                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                    pass.set_vertex_buffer(0, vbuf.slice(..));
+                    for (idx, key) in overlay_icon_keys.iter().enumerate() {
+                        if let Some(Some(bg)) = self.icon_cache.get(key) {
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.draw(0..6, idx as u32..(idx as u32 + 1));
+                        }
+                    }
+                }
+
+                if !overlay_texts.is_empty() {
+                    self.overlay_text_renderer
+                        .render(&self.atlas, &self.viewport, &mut pass)
+                        .map_err(|e| format!("overlay text render failed: {e:?}"))?;
+                }
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -994,8 +1135,13 @@ impl GlassRenderer {
         Ok(())
     }
 
-    fn load_icon_bind_group(&self, path: &Path, target_px: u32) -> Option<wgpu::BindGroup> {
-        let (w, h, rgba) = decode_icon_rgba(path, target_px)?;
+    fn load_icon_bind_group(&self, source: &IconSource, target_px: u32) -> Option<wgpu::BindGroup> {
+        let (w, h, rgba) = match source {
+            IconSource::File(path) => decode_icon_rgba(path, target_px)?,
+            IconSource::Lucide { name, color } => {
+                crate::ui::lucide::rasterize_lucide(name, target_px, *color)?
+            }
+        };
         if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
             return None;
         }

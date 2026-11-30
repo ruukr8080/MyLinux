@@ -16,6 +16,36 @@ pub enum SurfaceMode {
     Cheatsheet,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DrawerSide {
+    Left,
+    #[default]
+    Right,
+}
+
+impl DrawerSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            _ => Self::Right,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct OutputTextBox {
     pub card_idx: usize,
@@ -36,6 +66,7 @@ pub struct PersistedDrawerState {
     pub width_preset: u8,
     pub theme_mode: ThemeMode,
     pub accent_override: Option<String>,
+    pub side: DrawerSide,
 }
 
 pub fn detect_system_font_size() -> f32 {
@@ -80,6 +111,7 @@ pub fn load_persisted_drawer_state() -> PersistedDrawerState {
             width_preset: 0,
             theme_mode: ThemeMode::Default,
             accent_override: None,
+            side: DrawerSide::Right,
         };
     };
     parse_persisted_drawer_state(&raw, default_font)
@@ -106,12 +138,17 @@ fn parse_persisted_drawer_state(raw: &str, default_font: f32) -> PersistedDrawer
             .copied()
             .filter(|s| *s != "none" && s.starts_with('#'))
             .map(str::to_string);
+        let side = parts
+            .get(5)
+            .map(|s| DrawerSide::from_str(s))
+            .unwrap_or(DrawerSide::Right);
         return PersistedDrawerState {
             font_size,
             drawer_width,
             width_preset,
             theme_mode,
             accent_override,
+            side,
         };
     }
     PersistedDrawerState {
@@ -120,6 +157,7 @@ fn parse_persisted_drawer_state(raw: &str, default_font: f32) -> PersistedDrawer
         width_preset: 0,
         theme_mode: ThemeMode::Default,
         accent_override: None,
+        side: DrawerSide::Right,
     }
 }
 
@@ -129,18 +167,20 @@ pub fn save_drawer_state_file(
     width_preset: u8,
     theme_mode: ThemeMode,
     accent: Option<&str>,
+    side: DrawerSide,
 ) {
     let path = paths::rice_state_file("drawer.state");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let content = format!(
-        "{:.2} {} {} {} {}\n",
+        "{:.2} {} {} {} {} {}\n",
         font_size,
         drawer_width,
         width_preset.min(2),
         theme_mode.as_str(),
-        accent.unwrap_or("none")
+        accent.unwrap_or("none"),
+        side.as_str()
     );
     let _ = std::fs::write(&path, content);
 }
@@ -152,6 +192,7 @@ pub struct DrawerWindowState {
     pub font_size: f32,
     pub drawer_width: u32,
     pub width_preset: u8,
+    pub side: DrawerSide,
     pub configured: bool,
     pub surface_mode: SurfaceMode,
     pub drawer_focused: bool,
@@ -212,6 +253,7 @@ impl DrawerWindowState {
             font_size,
             drawer_width,
             width_preset,
+            side: DrawerSide::Right,
             configured: false,
             surface_mode: SurfaceMode::None,
             drawer_focused: true,
@@ -273,6 +315,11 @@ impl DrawerWindowState {
         }
     }
 
+    pub fn with_side(mut self, side: DrawerSide) -> Self {
+        self.side = side;
+        self
+    }
+
     pub fn save_persisted_state(&self, theme_mode: ThemeMode, accent: Option<&str>) {
         save_drawer_state_file(
             self.font_size,
@@ -280,6 +327,7 @@ impl DrawerWindowState {
             self.width_preset,
             theme_mode,
             accent,
+            self.side,
         );
     }
 

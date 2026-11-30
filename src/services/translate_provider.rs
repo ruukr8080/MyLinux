@@ -61,7 +61,7 @@ pub fn build_deep_translate_prompt(req: &TranslateRequest) -> String {
         let tone_hint = match req.tone.as_str() {
             "formal" => "격식 있고 명확한 백과사전 문체로 설명하라.",
             "tech" => "시스템·소프트웨어 공학 관점의 정확한 기술 용어와 아키텍처 맥락을 강조하라.",
-            "casual" => "쉽고 직관적인 구어체 비유를 섞어 빠르게 이해되도록 설명하라.",
+            "casual" => "쉽고 직관적인 구어체를 섞어 빠르게 이해되도록 설명하라.",
             _ => "핵심만 간결하고 명료한 한국어로 설명하라.",
         };
         let extra = if req.alt_mode {
@@ -87,7 +87,10 @@ pub fn build_deep_translate_prompt(req: &TranslateRequest) -> String {
             - 인사말·서론·마크다운 헤더(###)나 굵은 기호(**) 없이 깔끔한 평문 한국어로 2~5줄 이내로 요약하라.\n\
             - 항목 구분이 필요하면 `• ` 기호만 간결하게 사용하라.{ctx_block}{extra}"
         );
-        return format!("{wiki_instruction}{glossary_block}\n\n입력:\n{}", req.source_text);
+        return format!(
+            "{wiki_instruction}{glossary_block}\n\n입력:\n{}",
+            req.source_text
+        );
     }
 
     let tone_hint_en = match req.tone.as_str() {
@@ -129,7 +132,11 @@ pub fn build_deep_translate_prompt(req: &TranslateRequest) -> String {
 /// Strategy trait for pluggable translation providers.
 pub trait TranslateProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn build_command(&self, req: &TranslateRequest, env: &ProviderEnv) -> Result<CommandSpec, String>;
+    fn build_command(
+        &self,
+        req: &TranslateRequest,
+        env: &ProviderEnv,
+    ) -> Result<CommandSpec, String>;
 }
 
 pub struct GoogleTranslateProvider;
@@ -167,7 +174,11 @@ impl TranslateProvider for PapagoTranslateProvider {
         "papago"
     }
 
-    fn build_command(&self, req: &TranslateRequest, env: &ProviderEnv) -> Result<CommandSpec, String> {
+    fn build_command(
+        &self,
+        req: &TranslateRequest,
+        env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
         let Some(ref node_bin) = env.node_bin else {
             return Err("node binary not found".to_string());
         };
@@ -193,22 +204,15 @@ impl TranslateProvider for AgyTranslateProvider {
         "agy"
     }
 
-    fn build_command(&self, req: &TranslateRequest, env: &ProviderEnv) -> Result<CommandSpec, String> {
+    fn build_command(
+        &self,
+        req: &TranslateRequest,
+        env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
         let deep_prompt = build_deep_translate_prompt(req);
-        Ok(CommandSpec {
-            program: PathBuf::from("stdbuf"),
-            args: vec![
-                "-oL".into(),
-                "-eL".into(),
-                "agy".into(),
-                "--model".into(),
-                env.agy_model.clone(),
-                "-p".into(),
-                deep_prompt,
-            ],
-            cwd: None,
-            env: vec![("HOME".into(), env.agy_home.to_string_lossy().into_owned())],
-        })
+        crate::services::ai_backend::AiBackendRegistry::default_registry()
+            .resolve(self.id())
+            .build_chat_command(&deep_prompt, None, env)
     }
 }
 
@@ -222,21 +226,12 @@ impl TranslateProvider for GeminiTranslateProvider {
     fn build_command(
         &self,
         req: &TranslateRequest,
-        _env: &ProviderEnv,
+        env: &ProviderEnv,
     ) -> Result<CommandSpec, String> {
         let deep_prompt = build_deep_translate_prompt(req);
-        Ok(CommandSpec {
-            program: PathBuf::from("stdbuf"),
-            args: vec![
-                "-oL".into(),
-                "-eL".into(),
-                "gemini".into(),
-                "-p".into(),
-                deep_prompt,
-            ],
-            cwd: None,
-            env: Vec::new(),
-        })
+        crate::services::ai_backend::AiBackendRegistry::default_registry()
+            .resolve(self.id())
+            .build_chat_command(&deep_prompt, None, env)
     }
 }
 
@@ -256,7 +251,12 @@ impl TranslateProviderRegistry {
         }
     }
 
-    pub fn resolve(&self, mode: &str, cli_backend: &str, has_trans: bool) -> &dyn TranslateProvider {
+    pub fn resolve(
+        &self,
+        mode: &str,
+        cli_backend: &str,
+        has_trans: bool,
+    ) -> &dyn TranslateProvider {
         let target_id = match mode {
             "papago" => "papago",
             "fast" if has_trans => "google",

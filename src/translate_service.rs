@@ -59,16 +59,16 @@ impl AppState {
         let tone = cfg.tone.clone();
         let alt_mode = cfg.alt_mode;
 
-        self.tr_popup.gen_id = self.tr_popup.gen_id.wrapping_add(1).max(1_000_000);
-        let gen_id = self.tr_popup.gen_id;
-        crate::services::process::kill_pid(&self.tr_popup.pid);
-        let wiki_context = self.tr_popup.composed_wiki_context();
-        self.tr_popup.open(
-            &self.wl.compositor_state,
-            &self.wl.layer_shell,
-            &self.wl.qh,
-            &self.wl.conn,
-            self.ipc_tx.clone(),
+        self.runtime.tr_popup.gen_id = self.runtime.tr_popup.gen_id.wrapping_add(1).max(1_000_000);
+        let gen_id = self.runtime.tr_popup.gen_id;
+        crate::services::process::kill_pid(&self.runtime.tr_popup.pid);
+        let wiki_context = self.runtime.tr_popup.composed_wiki_context();
+        self.runtime.tr_popup.open(
+            &self.runtime.wl.compositor_state,
+            &self.runtime.wl.layer_shell,
+            &self.runtime.wl.qh,
+            &self.runtime.wl.conn,
+            self.runtime.ipc_tx.clone(),
             clean.clone(),
             mode.clone(),
             target.clone(),
@@ -88,8 +88,8 @@ impl AppState {
                 glossary,
                 cli_backend: self.domain.ai.cli_backend.clone(),
             },
-            Arc::clone(&self.tr_popup.pid),
-            self.ai_tx.clone(),
+            Arc::clone(&self.runtime.tr_popup.pid),
+            self.runtime.ai_tx.clone(),
         );
     }
 }

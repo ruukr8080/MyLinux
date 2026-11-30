@@ -1,28 +1,60 @@
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::state::DomainState;
 use crate::theme;
+use crate::ui::popover::{
+    PopoverAnchor, PopoverItem, PopoverList, PopoverPlacement, PopoverRenderCtx,
+};
 use crate::ui::{ClickAction, HitBox, UiFrame};
 
-fn mask_rect_overlap(
-    texts: &mut Vec<TextItem>,
-    icons: &mut Vec<IconItem>,
-    rx: f32,
-    ry: f32,
-    rw: f32,
-    rh: f32,
-) {
-    texts.retain(|t| {
-        t.left + t.width <= rx
-            || t.left >= rx + rw
-            || t.top + t.height <= ry
-            || t.top >= ry + rh
-    });
-    icons.retain(|ic| {
-        ic.left + ic.size <= rx
-            || ic.left >= rx + rw
-            || ic.top + ic.size <= ry
-            || ic.top >= ry + rh
-    });
+struct DrawerMenuPopover {
+    anchor: PopoverAnchor,
+    theme_label: String,
+    open_t: f32,
+    open: bool,
+}
+
+impl PopoverList for DrawerMenuPopover {
+    fn anchor(&self) -> PopoverAnchor {
+        self.anchor
+    }
+
+    fn items(&self) -> Vec<PopoverItem> {
+        vec![
+            PopoverItem::new(format!("Theme: {}", self.theme_label), ClickAction::ToggleTheme),
+            PopoverItem::new("Keybinds", ClickAction::MenuKeybinds),
+            PopoverItem::new("Settings", ClickAction::MenuSettings),
+            PopoverItem::new("Info", ClickAction::MenuInfo),
+            PopoverItem::new("Quit", ClickAction::MenuQuit).danger(true),
+        ]
+    }
+
+    fn placement(&self) -> PopoverPlacement {
+        PopoverPlacement::Below
+    }
+
+    fn width_bounds(&self, scale: f32) -> (f32, f32) {
+        (176.0 * scale, 220.0 * scale)
+    }
+
+    fn open_progress(&self) -> f32 {
+        self.open_t
+    }
+
+    fn interactive(&self) -> bool {
+        self.open
+    }
+
+    fn row_height(&self, scale: f32, ui: f32) -> f32 {
+        34.0 * scale * ui
+    }
+
+    fn font_size(&self, scale: f32, ui: f32) -> f32 {
+        (12.8 * scale * ui).clamp(11.0 * scale, 16.0 * scale)
+    }
+
+    fn show_dividers(&self) -> bool {
+        true
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -32,13 +64,14 @@ pub(crate) fn draw_modals_and_menu(
     ui: f32,
     panel_x: f32,
     panel_w: f32,
+    panel_h: f32,
     inner_pad: f32,
     header_y: f32,
     header_h: f32,
     body_y: f32,
-    capsules: &mut Vec<CapsuleInstance>,
-    icons: &mut Vec<IconItem>,
-    texts: &mut Vec<TextItem>,
+    overlay_capsules: &mut Vec<CapsuleInstance>,
+    overlay_icons: &mut Vec<IconItem>,
+    overlay_texts: &mut Vec<TextItem>,
     hitboxes: &mut Vec<HitBox>,
 ) {
     let th = &domain.theme.theme;
@@ -53,7 +86,6 @@ pub(crate) fn draw_modals_and_menu(
             let modal_h = 36.0 * s + 7.0 * row_step;
             let modal_x = panel_x + (panel_w - modal_w) * 0.5;
             let modal_y = body_y;
-            mask_rect_overlap(texts, icons, modal_x, modal_y, modal_w, modal_h);
             let mut modal_bg = th.bg_surface_high;
             modal_bg[3] = modal_bg[3].max(0.96);
             frame.surface(
@@ -115,7 +147,11 @@ pub(crate) fn draw_modals_and_menu(
                     th.text_secondary,
                 ),
                 (
-                    &format!("AI Backend: {}", domain.ai.cli_backend),
+                    &format!(
+                        "AI Model: {} ({})",
+                        domain.ai.model.display_name(),
+                        domain.ai.effort.display_name()
+                    ),
                     false,
                     th.text_secondary,
                 ),
@@ -152,7 +188,6 @@ pub(crate) fn draw_modals_and_menu(
             let modal_h = (64.0 * s * ui + 6.0 * row_step + words_sec_h).min(max_modal_h);
             let modal_x = panel_x + (panel_w - modal_w) * 0.5;
             let modal_y = body_y;
-            mask_rect_overlap(texts, icons, modal_x, modal_y, modal_w, modal_h);
             let mut modal_bg = th.bg_surface_high;
             modal_bg[3] = modal_bg[3].max(0.96);
             frame.surface(
@@ -622,155 +657,36 @@ pub(crate) fn draw_modals_and_menu(
             }
         }
 
+        overlay_capsules.extend(frame.capsules);
+        overlay_icons.extend(frame.icons);
+        overlay_texts.extend(frame.texts);
+        hitboxes.extend(frame.hitboxes);
+
         let menu_t = domain.drawer.anim_menu_t.clamp(0.0, 1.0);
         if domain.drawer.menu_open || menu_t > 0.01 {
-            // 21st.dev Animated Dropdown (Shatlyk1011 / Emerald UI):
-            // 부드러운 expand/collapse + 항목별 스태거드 진입 + 1px 헤어라인 구분선
-            let ease_t = 1.0 - (1.0 - menu_t).powi(3);
-            let theme_item = format!("Theme: {}", th.mode.label());
-            let menu_items: [(&str, ClickAction); 5] = [
-                (&theme_item, ClickAction::ToggleTheme),
-                ("Keybinds", ClickAction::MenuKeybinds),
-                ("Settings", ClickAction::MenuSettings),
-                ("Info", ClickAction::MenuInfo),
-                ("Quit", ClickAction::MenuQuit),
-            ];
-            let menu_w = 176.0 * s * ui.min(1.3);
-            let menu_pad = 4.0 * s;
-            let item_h = 34.0 * s * ui;
-            let full_h = menu_pad * 2.0 + (menu_items.len() as f32) * item_h;
-            let cur_h = (full_h * (0.28 + 0.72 * ease_t)).max(20.0 * s);
-            let slide_y = (1.0 - ease_t) * (-8.0 * s);
-            let menu_x = panel_x + inner_pad;
-            let menu_y = header_y + header_h + (6.0 * s) + slide_y;
-
-            texts.retain_mut(|t| {
-                if t.top < header_y + header_h {
-                    return true;
-                }
-                let t_right = t.left + t.width;
-                let t_bottom = t.top + t.height;
-                let overlaps_y = t_bottom > menu_y && t.top < menu_y + cur_h;
-                let menu_right = menu_x + menu_w;
-                if !overlaps_y || t_right <= menu_x || t.left >= menu_right {
-                    return true;
-                }
-                if t.align == crate::renderer::TextAlign::Center {
-                    let center_x = t.left + t.width * 0.5;
-                    return center_x < menu_x || center_x > menu_right;
-                }
-                if t_right > menu_right {
-                    t.left = menu_right;
-                    t.width = (t_right - menu_right).max(0.0);
-                    t.width > 4.0 * s
+            let menu_popover = DrawerMenuPopover {
+                anchor: PopoverAnchor::new(panel_x + inner_pad, header_y, header_h, header_h),
+                theme_label: th.mode.label().to_string(),
+                open_t: if domain.drawer.menu_open {
+                    menu_t.max(0.02)
                 } else {
-                    false
-                }
-            });
-
-            let mut menu_bg = th.bg_surface_high;
-            menu_bg[3] = menu_bg[3].max(0.95) * ease_t;
-            let mut menu_border = if th.is_light > 0.5 {
-                [0.0, 0.0, 0.0, 0.14]
-            } else {
-                [1.0, 1.0, 1.0, 0.16]
+                    menu_t
+                },
+                open: domain.drawer.menu_open,
             };
-            menu_border[3] *= ease_t;
-            frame.surface(
-                menu_x,
-                menu_y,
-                menu_w,
-                cur_h,
-                10.0 * s,
-                1.4 * s,
-                menu_bg,
-                menu_border,
-                0.0,
-                0.0,
-            );
-
-            let menu_fs = 12.8 * s * ui;
-            let div_col = if th.is_light > 0.5 {
-                [0.0, 0.0, 0.0, 0.08 * ease_t]
-            } else {
-                [1.0, 1.0, 1.0, 0.09 * ease_t]
+            let mut pop_ctx = PopoverRenderCtx {
+                theme: th,
+                scale: s,
+                ui,
+                bounds_w: panel_w,
+                bounds_h: panel_h,
+                hovered_action: domain.drawer.hovered_action,
+                anim_hover_t: domain.drawer.anim_hover_t,
+                overlay_capsules,
+                overlay_icons,
+                overlay_texts,
+                hitboxes,
             };
-            let menu_clip = Some([menu_y + 2.0 * s, menu_y + cur_h - 2.0 * s]);
-            for (idx, (label, action)) in menu_items.iter().enumerate() {
-                // 스태거드 진입: 위 항목부터 순차적으로 부드럽게 슬라이드 & 페이드인
-                let stagger_delay = (idx as f32) * 0.075;
-                let item_t = ((menu_t - stagger_delay) / (1.0 - stagger_delay).max(0.25))
-                    .clamp(0.0, 1.0);
-                let item_ease = 1.0 - (1.0 - item_t).powi(2);
-                let item_slide = (1.0 - item_ease) * (-6.0 * s);
-                let iy = menu_y + menu_pad + (idx as f32) * item_h + item_slide;
-                if iy + item_h * 0.3 > menu_y + cur_h {
-                    continue;
-                }
-                let ix = menu_x + menu_pad;
-                let iw = menu_w - menu_pad * 2.0;
-
-                // 항목 간 1px 헤어라인 구분선 (Animated Dropdown 시그니처)
-                if idx > 0 && iy > menu_y + 4.0 * s && iy < menu_y + cur_h - 4.0 * s {
-                    frame.surface(
-                        menu_x + 1.0 * s,
-                        iy,
-                        menu_w - 2.0 * s,
-                        1.0 * s,
-                        0.0,
-                        0.0,
-                        div_col,
-                        div_col,
-                        0.0,
-                        0.0,
-                    );
-                }
-
-                let hover_f = frame.hover_factor(*action, false);
-                if hover_f > 0.01 && domain.drawer.menu_open {
-                    let mut hov_bg = th.bg_elevated;
-                    hov_bg[3] = (hov_bg[3].max(0.65)) * item_ease;
-                    frame.surface(
-                        ix,
-                        iy + 2.0 * s,
-                        iw,
-                        (item_h - 4.0 * s).min((menu_y + cur_h - iy - 3.0 * s).max(0.0)),
-                        6.0 * s,
-                        0.0,
-                        hov_bg,
-                        th.hairline_border,
-                        0.0,
-                        hover_f,
-                    );
-                }
-                let base_col = if *action == ClickAction::MenuQuit {
-                    th.text_danger
-                } else {
-                    th.text_primary
-                };
-                let [r, g, b, a] = base_col.as_rgba();
-                let faded_col =
-                    glyphon::Color::rgba(r, g, b, ((a as f32) * item_ease).round() as u8);
-                frame.texts.push(TextItem {
-                    spans: Vec::new(),
-                    text: (*label).to_string(),
-                    left: ix + (10.0 * s),
-                    top: iy + (item_h - menu_fs * 1.25) * 0.5,
-                    width: iw - (20.0 * s),
-                    height: item_h,
-                    font_size: menu_fs,
-                    color: faded_col,
-                    bold: false,
-                    align: TextAlign::Left,
-                    clip_y: menu_clip,
-                });
-                if domain.drawer.menu_open {
-                    frame.hitbox_px(ix, iy, iw, item_h, *action);
-                }
-            }
+            menu_popover.render(&mut pop_ctx);
         }
-
-        capsules.extend(frame.capsules);
-        texts.extend(frame.texts);
-        hitboxes.extend(frame.hitboxes);
 }

@@ -1,12 +1,14 @@
 use serde_json::Value;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicU32, Ordering},
+    mpsc,
 };
 use std::thread;
 
@@ -47,7 +49,7 @@ impl ProviderEnv {
     }
 }
 
-/// Resolves a rice-shell config file from `$XDG_CONFIG_HOME/rice-shell` (with `$HOME/.config/rice-shell` fallback).
+/// Resolves a rice-shell config file from `$HOME/.config/rice-shell`.
 pub fn resolve_config_file(filename: &str) -> Option<PathBuf> {
     let primary = paths::rice_config_file(filename);
     if primary.is_file() {
@@ -65,11 +67,11 @@ pub fn load_cli_backend() -> String {
         && let Ok(raw) = fs::read_to_string(path)
         && let Ok(val) = serde_json::from_str::<Value>(&raw)
         && let Some(b) = val.get("cliBackend").and_then(|v| v.as_str())
-        && (b == "gemini" || b == "agy")
+        && crate::services::ai_backend::is_supported_backend(b)
     {
         return b.to_string();
     }
-    "gemini".to_string()
+    crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string()
 }
 
 pub fn load_agy_model() -> String {
@@ -157,15 +159,61 @@ fn apply_secrets_env(cmd: &mut Command, secrets_path: Option<&Path>) {
     }
 }
 
+/// Parses the `starttime` field (22nd, index 19 after `)`) from `/proc/<pid>/stat`.
+/// `comm` may contain spaces and parentheses, so split after its final `)`.
+fn start_time_from_stat(stat: &str) -> Option<u64> {
+    let fields = stat.rsplit_once(')')?.1.trim_start();
+    fields.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    start_time_from_stat(&stat)
+}
+
+/// Identity of children spawned by this process, keyed by PID. A PID alone is
+/// not enough: it can be recycled after the child exits.
+fn process_registry() -> &'static Mutex<HashMap<u32, u64>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u32, u64>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_child(pid: u32) {
+    if let Some(start_time) = process_start_time(pid)
+        && let Ok(mut registry) = process_registry().lock()
+    {
+        registry.insert(pid, start_time);
+    }
+}
+
+fn unregister_child(pid: u32) {
+    if let Ok(mut registry) = process_registry().lock() {
+        registry.remove(&pid);
+    }
+}
+
+fn child_identity_matches(pid: u32) -> bool {
+    let Some(start_time) = process_start_time(pid) else {
+        return false;
+    };
+    process_registry()
+        .lock()
+        .is_ok_and(|registry| registry.get(&pid) == Some(&start_time))
+}
+
+/// Terminates only a process this shell spawned and whose PID still denotes
+/// that same process. Never spawns an external `kill` helper.
 pub fn kill_pid(pid_slot: &Arc<AtomicU32>) {
     let pid = pid_slot.swap(0, Ordering::SeqCst);
-    if pid > 0 {
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if pid == 0 {
+        return;
     }
+    if child_identity_matches(pid) {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    unregister_child(pid);
 }
 
 pub fn read_clipboard(primary: bool) -> String {
@@ -184,30 +232,88 @@ pub fn read_clipboard(primary: bool) -> String {
     }
 }
 
+/// Copies text via `wl-copy` on a detached worker. `wl-copy` can outlive the
+/// call while it owns the selection, so never block the Wayland event loop on
+/// it. Errors are intentionally ignored (best effort, same as before).
 pub fn copy_to_clipboard(text: &str) {
-    if let Ok(mut child) = Command::new("wl-copy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
+    let text = text.to_string();
+    thread::spawn(move || {
+        if let Ok(mut child) = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
         }
-        let _ = child.wait();
-    }
+    });
 }
 
-/// Shared background streaming subprocess runner used by both AI chat and translation services.
-pub fn spawn_streaming_command<FChunk, FDone>(
+fn read_stream_utf8_chunks<R, F>(mut reader: R, mut on_chunk: F) -> String
+where
+    R: Read,
+    F: FnMut(String),
+{
+    let mut all = String::new();
+    let mut buf = [0u8; 4096];
+    let mut pending = Vec::new();
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&buf[..n]);
+                let valid_len = match std::str::from_utf8(&pending) {
+                    Ok(s) => s.len(),
+                    Err(e) => {
+                        if e.error_len().is_none() {
+                            e.valid_up_to()
+                        } else {
+                            let lossy = String::from_utf8_lossy(&pending).into_owned();
+                            pending.clear();
+                            if !lossy.is_empty() {
+                                all.push_str(&lossy);
+                                on_chunk(lossy);
+                            }
+                            continue;
+                        }
+                    }
+                };
+                if valid_len > 0 {
+                    let chunk = String::from_utf8_lossy(&pending[..valid_len]).into_owned();
+                    pending.drain(..valid_len);
+                    all.push_str(&chunk);
+                    on_chunk(chunk);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if !pending.is_empty() {
+        let tail = String::from_utf8_lossy(&pending).into_owned();
+        all.push_str(&tail);
+        on_chunk(tail);
+    }
+    all
+}
+
+/// Shared background streaming subprocess runner with optional live `stdin` channel and `stderr` streaming.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
     spec: CommandSpec,
     secrets_path: Option<PathBuf>,
     label: &'static str,
     pid_slot: Arc<AtomicU32>,
-    mut on_chunk: FChunk,
+    stdin_rx: Option<mpsc::Receiver<String>>,
+    mut on_stdout: FOut,
+    mut on_stderr: Option<FErr>,
     on_done: FDone,
 ) where
-    FChunk: FnMut(String) + Send + 'static,
+    FOut: FnMut(String) + Send + 'static,
+    FErr: FnMut(String) + Send + 'static,
     FDone: FnOnce(bool, Option<String>) + Send + 'static,
 {
     thread::spawn(move || {
@@ -222,6 +328,11 @@ pub fn spawn_streaming_command<FChunk, FDone>(
         apply_secrets_env(&mut cmd, secrets_path.as_deref());
         cmd.env("NO_COLOR", "1")
             .env("TERM", "dumb")
+            .stdin(if stdin_rx.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -231,30 +342,50 @@ pub fn spawn_streaming_command<FChunk, FDone>(
         };
 
         let child_pid = child.id();
+        register_child(child_pid);
         pid_slot.store(child_pid, Ordering::SeqCst);
 
+        if let (Some(rx), Some(mut stdin)) = (stdin_rx, child.stdin.take()) {
+            thread::spawn(move || {
+                for line in rx {
+                    if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            thread::spawn(move || {
+                read_stream_utf8_chunks(stderr, |chunk| {
+                    if let Some(ref mut cb) = on_stderr {
+                        cb(chunk);
+                    }
+                })
+            })
+        });
+
         if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                on_chunk(format!("{line}\n"));
-            }
+            read_stream_utf8_chunks(stdout, |chunk| {
+                on_stdout(chunk);
+            });
         }
 
         let status = child.wait();
         let _ = pid_slot.compare_exchange(child_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        unregister_child(child_pid);
+
+        let stderr_text = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
 
         let mut err_msg = None;
         let ok = match status {
             Ok(s) if s.success() => true,
             Ok(s) => {
-                if let Some(mut stderr) = child.stderr.take() {
-                    let mut buf = String::new();
-                    let _ = stderr.read_to_string(&mut buf);
-                    if !buf.trim().is_empty() {
-                        err_msg = Some(buf.trim().to_string());
-                    }
-                }
-                if err_msg.is_none() {
+                if !stderr_text.trim().is_empty() {
+                    err_msg = Some(stderr_text.trim().to_string());
+                } else {
                     err_msg = Some(format!("{label} exited with status {s}"));
                 }
                 false
@@ -269,9 +400,41 @@ pub fn spawn_streaming_command<FChunk, FDone>(
     });
 }
 
+/// Shared background streaming subprocess runner used by translation and non-interactive services.
+pub fn spawn_streaming_command<FChunk, FDone>(
+    spec: CommandSpec,
+    secrets_path: Option<PathBuf>,
+    label: &'static str,
+    pid_slot: Arc<AtomicU32>,
+    on_chunk: FChunk,
+    on_done: FDone,
+) where
+    FChunk: FnMut(String) + Send + 'static,
+    FDone: FnOnce(bool, Option<String>) + Send + 'static,
+{
+    spawn_streaming_command_with_io(
+        spec,
+        secrets_path,
+        label,
+        pid_slot,
+        None,
+        on_chunk,
+        None::<fn(String)>,
+        on_done,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_stat_start_time_survives_comm_with_spaces() {
+        // Typical /proc/<pid>/stat: pid (comm) state ppid ... itrealvalue starttime ...
+        let stat = "123 (my weird (comm)) S 1 2 3 4 -1 4194304 10 0 2 0 5 3 0 0 20 0 1 0 987654 0 0";
+        assert_eq!(start_time_from_stat(stat), Some(987654));
+        assert_eq!(start_time_from_stat("123 (comm) S 1 2"), None);
+    }
 
     #[test]
     fn parse_secrets_env_handles_export_quotes_and_comments() {
@@ -291,5 +454,72 @@ mod tests {
                 ("PLAIN".into(), "42".into()),
             ]
         );
+    }
+
+    #[test]
+    fn streaming_command_with_io_injects_stdin_and_streams_stderr() {
+        let (stdin_tx, stdin_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel::<(&'static str, String)>();
+        let pid_slot = Arc::new(AtomicU32::new(0));
+
+        let spec = CommandSpec {
+            program: PathBuf::from("sh"),
+            args: vec![
+                "-c".into(),
+                "printf 'Please visit https://accounts.google.com/o/oauth2/auth\\nEnter authorization code: ' >&2; read code; printf 'AUTH_OK:%s\\n' \"$code\"".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        };
+
+        let tx_out = ev_tx.clone();
+        let tx_err = ev_tx.clone();
+        spawn_streaming_command_with_io(
+            spec,
+            None,
+            "TestCLI",
+            Arc::clone(&pid_slot),
+            Some(stdin_rx),
+            move |chunk| {
+                let _ = tx_out.send(("stdout", chunk));
+            },
+            Some(move |chunk| {
+                let _ = tx_err.send(("stderr", chunk));
+            }),
+            move |ok, err| {
+                let _ = ev_tx.send(("done", format!("{ok}:{err:?}")));
+            },
+        );
+
+        let mut stderr_seen = String::new();
+        let mut stdout_seen = String::new();
+        let mut injected = false;
+        let mut done_status = None;
+
+        for _ in 0..20 {
+            let Ok((kind, data)) = ev_rx.recv_timeout(std::time::Duration::from_secs(3)) else {
+                break;
+            };
+            match kind {
+                "stderr" => {
+                    stderr_seen.push_str(&data);
+                    if !injected && stderr_seen.contains("Enter authorization code:") {
+                        stdin_tx.send("4/0A-test-oauth-code\n".to_string()).unwrap();
+                        injected = true;
+                    }
+                }
+                "stdout" => stdout_seen.push_str(&data),
+                "done" => {
+                    done_status = Some(data);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(injected, "stderr prompt was not received before EOF: {stderr_seen:?}");
+        assert!(stdout_seen.contains("AUTH_OK:4/0A-test-oauth-code"), "stdout={stdout_seen:?}");
+        assert_eq!(done_status.as_deref(), Some("true:None"));
+        assert_eq!(pid_slot.load(Ordering::SeqCst), 0);
     }
 }

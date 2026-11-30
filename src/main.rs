@@ -7,6 +7,7 @@ mod mango_ipc;
 mod osd;
 mod paths;
 mod renderer;
+mod runtime;
 mod services;
 mod state;
 mod theme;
@@ -36,15 +37,15 @@ use std::time::Duration;
 use wayland_client::Connection;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 
-use crate::app::AppCommand;
+use crate::app::ClipboardRequestKind;
 use crate::apps::{launch_app, load_app_frecency, load_desktop_apps, save_app_frecency};
 use crate::cheatsheet::load_mango_keybinds;
 use crate::ipc::IpcCommand;
 use crate::mango_ipc::{MangoEvent, MangoState};
-use crate::renderer::GlassRenderer;
+use crate::runtime::ShellRuntime;
 use crate::services::{
     ai_backend::AiEvent,
-    process::{kill_pid, load_cli_backend, read_clipboard},
+    process::{kill_pid, load_cli_backend},
     qmk_service::load_kbd_keymap,
 };
 pub(crate) use crate::state::drawer::{
@@ -59,58 +60,72 @@ use crate::state::{
     theme_state::ThemeState,
     translate_state::TranslateState,
 };
-use crate::translate_service::{
-    load_glossary, load_translate_history, save_translate_history,
-};
+use crate::translate_service::{load_glossary, load_translate_history, save_translate_history};
 use crate::wayland::WaylandHandles;
 
-pub(crate) const TERM_PRESETS: [(&str, &str, &str); 8] = [
+pub(crate) const TERM_PRESETS: [(&str, &str, &str); 6] = [
     ("btop", "시스템 모니터", "kitty -e btop"),
     ("nvtop", "GPU 모니터", "kitty -e nvtop"),
-    ("41type", "Corne 타이핑 연습", "kitty -e $HOME/.rice-dev/bin/41type"),
-    ("41kbd", "QMK 빌드 · 플래싱", "kitty -e $HOME/.rice-dev/bin/41kbd"),
+    (
+        "Tui typing",
+        "Corne 타이핑 연습",
+        "kitty -e $HOME/.local/bin/41type",
+    ),
+    (
+        "corne",
+        "QMK 빌드 · 플래싱",
+        "kitty -e $HOME/.local/bin/41kbd",
+    ),
     ("power", "전원 메뉴", "wlogout"),
-    ("lazygit", "Git TUI", "kitty -e lazygit"),
-    ("41dev", "~/.rice-dev 열기", "kitty --directory ~/.rice-dev"),
-    ("41_rice", "~/41_rice 열기", "kitty --directory ~/41_rice"),
+    ("lazygit", "깃워크트리", "kitty -e lazygit"),
 ];
 
+/// Event-loop state = pure `DomainState` + non-domain `ShellRuntime`.
+/// `reduce()` only receives `&mut DomainState`, so runtime handles cannot be
+/// mutated by reducer logic. Runtime handles are accessed via `state.runtime.*`.
 pub(crate) struct AppState {
-    // Drop GPU surfaces/renderers BEFORE WaylandHandles (wl_surface / wl_display)
-    pub(crate) renderer: Option<GlassRenderer>,
-    pub(crate) osd: osd::VolumeOsd,
-    pub(crate) tr_popup: tr_popup::TranslatePopup,
-    pub(crate) wl: WaylandHandles,
+    pub(crate) runtime: ShellRuntime,
     pub(crate) domain: DomainState,
-    pub(crate) pending_drawer_close: bool,
-    pub(crate) drawer_watch_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pub(crate) ai_tx: channel::Sender<AiEvent>,
-    pub(crate) ipc_tx: channel::Sender<IpcCommand>,
 }
 
 impl AppState {
     pub(crate) fn sync_drawer_size(&mut self) {
         if self.domain.drawer.surface_mode == SurfaceMode::Drawer
-            && let Some(ref layer) = self.wl.layer_surface
+            && let Some(ref layer) = self.runtime.wl.layer_surface
         {
             let w = self.domain.drawer.effective_width();
             layer.set_size(w, 0);
             layer.set_exclusive_zone(w as i32);
             layer.commit();
             self.domain.drawer.dirty = true;
+            self.spawn_drawer_outside_click_watcher();
+        }
+    }
+
+    pub(crate) fn drawer_anchor(&self) -> Anchor {
+        match self.domain.drawer.side {
+            crate::state::drawer::DrawerSide::Left => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+            crate::state::drawer::DrawerSide::Right => Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+        }
+    }
+
+    pub(crate) fn sync_drawer_side(&mut self) {
+        if self.domain.drawer.surface_mode == SurfaceMode::Drawer
+            && let Some(ref layer) = self.runtime.wl.layer_surface
+        {
+            let anchor = self.drawer_anchor();
+            layer.set_anchor(anchor);
+            let w = self.domain.drawer.effective_width();
+            layer.set_size(w, 0);
+            layer.set_exclusive_zone(w as i32);
+            layer.commit();
+            self.domain.drawer.dirty = true;
+            self.spawn_drawer_outside_click_watcher();
         }
     }
 
     pub(crate) fn maybe_autoload_primary_translate(&mut self) {
-        let sel = read_clipboard(true);
-        let trimmed = sel.trim().to_string();
-        if !trimmed.is_empty() && trimmed != self.domain.translate.input.text {
-            self.domain.translate.input.text = trimmed;
-            self.domain.translate.input.cursor = self.domain.translate.input.text.len();
-            self.domain.translate.input_scroll = 0.0;
-            self.clear_selection();
-            self.dispatch(AppCommand::TriggerTranslate(None));
-        }
+        self.request_clipboard(true, ClipboardRequestKind::AutoloadPrimaryTranslate);
     }
 
     pub(crate) fn open_drawer(&mut self, tab: Option<TabId>) {
@@ -140,22 +155,22 @@ impl AppState {
             self.clear_selection();
         }
 
-        let surface = self.wl.compositor_state.create_surface(&self.wl.qh);
-        let layer_surface = self.wl.layer_shell.create_layer_surface(
-            &self.wl.qh,
+        let surface = self.runtime.wl.compositor_state.create_surface(&self.runtime.wl.qh);
+        let layer_surface = self.runtime.wl.layer_shell.create_layer_surface(
+            &self.runtime.wl.qh,
             surface,
             Layer::Top,
             Some("rice-shell-drawer"),
             None,
         );
         let dw = self.domain.drawer.effective_width();
-        layer_surface.set_anchor(Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM);
+        layer_surface.set_anchor(self.drawer_anchor());
         layer_surface.set_size(dw, 0);
         layer_surface.set_exclusive_zone(dw as i32);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.commit();
 
-        self.wl.layer_surface = Some(layer_surface);
+        self.runtime.wl.layer_surface = Some(layer_surface);
         self.domain.drawer.configured = false;
         self.domain.drawer.surface_mode = SurfaceMode::Drawer;
         self.domain.drawer.drawer_focused = true;
@@ -174,21 +189,22 @@ impl AppState {
             atomic::{AtomicBool, Ordering},
         };
 
-        self.drawer_watch_active.store(false, Ordering::SeqCst);
+        self.runtime.drawer_watch_active.store(false, Ordering::SeqCst);
         let flag = Arc::new(AtomicBool::new(true));
-        self.drawer_watch_active = Arc::clone(&flag);
+        self.runtime.drawer_watch_active = Arc::clone(&flag);
         let drawer_w = self.domain.drawer.effective_width() as i32;
-        let ipc_tx = self.ipc_tx.clone();
+        let drawer_side = self.domain.drawer.side;
+        let ipc_tx = self.runtime.ipc_tx.clone();
 
         std::thread::spawn(move || {
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            struct InputEvent {
-                tv_sec: isize,
-                tv_usec: isize,
-                type_: u16,
-                code: u16,
-                value: i32,
+            // Parse `struct input_event` from bytes instead of casting to a
+            // `#[repr(C)]` struct: no `unsafe`, no alignment/layout assumptions.
+            fn parse_input_event(buf: &[u8]) -> Option<(u16, u16, i32)> {
+                Some((
+                    u16::from_ne_bytes(buf.get(16..18)?.try_into().ok()?),
+                    u16::from_ne_bytes(buf.get(18..20)?.try_into().ok()?),
+                    i32::from_ne_bytes(buf.get(20..24)?.try_into().ok()?),
+                ))
             }
 
             let mut files = Vec::new();
@@ -218,25 +234,36 @@ impl AppState {
             }
 
             let mut buf = [0u8; 24];
+            // Back off while idle: a full-speed /dev/input poll is wasteful when
+            // the pointer is still, and the wake-up latency still stays <= 100ms.
+            let mut poll_delay = 15u64;
             while flag.load(Ordering::SeqCst) {
-                let mut clicked = false;
+                let mut saw_event = false;
+                let mut saw_click = false;
                 for f in &mut files {
                     while let Ok(n) = f.read(&mut buf) {
                         if n < 24 {
                             break;
                         }
-                        let ev: InputEvent =
-                            unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputEvent) };
-                        if ev.type_ == 1 && ev.value == 1 && (0x110..=0x112).contains(&ev.code) {
-                            clicked = true;
+                        saw_event = true;
+                        if let Some((type_, code, value)) = parse_input_event(&buf)
+                            && type_ == 1
+                            && value == 1
+                            && (0x110..=0x112).contains(&code)
+                        {
+                            saw_click = true;
                         }
                     }
                 }
-                if clicked
+                poll_delay = if saw_event { 15 } else { (poll_delay * 2).min(100) };
+                if saw_click
                     && let Ok(out) = Command::new("mmsg").args(["get", "cursorpos"]).output()
                     && out.status.success()
                     && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-                    && let Some(cx) = v.get("x").and_then(|x| x.as_f64()).map(|n| n.round() as i32)
+                    && let Some(cx) = v
+                        .get("x")
+                        .and_then(|x| x.as_f64())
+                        .map(|n| n.round() as i32)
                 {
                     let mon_name = v.get("monitor").and_then(|m| m.as_str()).unwrap_or("");
                     let (mut mx, mut mw) = (0i32, 5120i32);
@@ -248,16 +275,24 @@ impl AppState {
                         && let Ok(mv) = serde_json::from_slice::<serde_json::Value>(&mout.stdout)
                     {
                         mx = mv.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
-                        mw = mv.get("width").and_then(|x| x.as_f64()).unwrap_or(5120.0).round() as i32;
+                        mw = mv
+                            .get("width")
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(5120.0)
+                            .round() as i32;
                     }
-                    // 드로어는 모니터 우측 끝에 고정 -> 커서 X가 드로어 좌측 경계보다 왼쪽이면 바깥 클릭!
-                    if cx < mx + mw - drawer_w {
+                    // 드로어 위치(좌/우)에 따라 바깥 클릭 판정
+                    let clicked_outside = match drawer_side {
+                        crate::state::drawer::DrawerSide::Right => cx < mx + mw - drawer_w,
+                        crate::state::drawer::DrawerSide::Left => cx > mx + drawer_w,
+                    };
+                    if clicked_outside {
                         flag.store(false, Ordering::SeqCst);
                         let _ = ipc_tx.send(IpcCommand::DrawerUnfocus);
                         return;
                     }
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(poll_delay));
             }
         });
     }
@@ -267,7 +302,7 @@ impl AppState {
             return;
         }
         self.domain.drawer.drawer_focused = focused;
-        if let Some(ref layer) = self.wl.layer_surface {
+        if let Some(ref layer) = self.runtime.wl.layer_surface {
             layer.set_keyboard_interactivity(if focused {
                 KeyboardInteractivity::Exclusive
             } else {
@@ -278,13 +313,13 @@ impl AppState {
         if focused {
             self.spawn_drawer_outside_click_watcher();
         } else {
-            self.drawer_watch_active
+            self.runtime.drawer_watch_active
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-            if let Some(ref ti) = self.wl.text_input {
+            if let Some(ref ti) = self.runtime.wl.text_input {
                 ti.disable();
                 ti.commit();
             }
-            self.wl.ime_preedit.clear();
+            self.runtime.wl.ime_preedit.clear();
         }
         self.domain.drawer.dirty = true;
     }
@@ -296,9 +331,9 @@ impl AppState {
         self.domain.kbd.cheatsheet_sections = load_mango_keybinds();
         self.domain.kbd.cheatsheet_scroll = 0;
 
-        let surface = self.wl.compositor_state.create_surface(&self.wl.qh);
-        let layer_surface = self.wl.layer_shell.create_layer_surface(
-            &self.wl.qh,
+        let surface = self.runtime.wl.compositor_state.create_surface(&self.runtime.wl.qh);
+        let layer_surface = self.runtime.wl.layer_shell.create_layer_surface(
+            &self.runtime.wl.qh,
             surface,
             Layer::Overlay,
             Some("rice-shell-cheatsheet"),
@@ -310,23 +345,23 @@ impl AppState {
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.commit();
 
-        self.wl.layer_surface = Some(layer_surface);
+        self.runtime.wl.layer_surface = Some(layer_surface);
         self.domain.drawer.configured = false;
         self.domain.drawer.surface_mode = SurfaceMode::Cheatsheet;
         self.domain.drawer.dirty = true;
     }
 
     pub(crate) fn close_drawer(&mut self) {
-        self.drawer_watch_active
+        self.runtime.drawer_watch_active
             .store(false, std::sync::atomic::Ordering::SeqCst);
         if self.domain.drawer.surface_mode == SurfaceMode::None {
             return;
         }
-        if let Some(ref ti) = self.wl.text_input {
+        if let Some(ref ti) = self.runtime.wl.text_input {
             ti.disable();
             ti.commit();
         }
-        self.wl.ime_preedit.clear();
+        self.runtime.wl.ime_preedit.clear();
         self.domain.drawer.surface_mode = SurfaceMode::None;
         self.domain.drawer.configured = false;
         self.domain.drawer.hovered_action = None;
@@ -334,14 +369,14 @@ impl AppState {
         self.domain.drawer.menu_open = false;
         self.domain.drawer.info_modal_open = false;
         self.domain.drawer.settings_modal_open = false;
-        self.renderer = None;
-        self.wl.layer_surface = None;
-        let _ = self.wl.conn.flush();
+        self.runtime.renderer = None;
+        self.runtime.wl.layer_surface = None;
+        let _ = self.runtime.wl.conn.flush();
     }
 
     pub(crate) fn filtered_apps(&self) -> Vec<(usize, &crate::apps::AppEntry)> {
         let pre = if self.domain.drawer.active_tab == TabId::Apps {
-            self.wl.ime_preedit.as_str()
+            self.runtime.wl.ime_preedit.as_str()
         } else {
             ""
         };
@@ -375,7 +410,8 @@ impl AppState {
             .saturating_sub(self.domain.apps.scroll);
         let ai_empty_hero = self.domain.ai.messages.is_empty()
             && self.domain.ai.streaming.trim().is_empty()
-            && self.domain.ai.error.trim().is_empty();
+            && self.domain.ai.error.trim().is_empty()
+            && self.domain.ai.auth_prompt.is_none();
         self.domain.drawer.step_animations(
             self.domain.ai.scroll,
             self.domain.theme.ui_config.output_font_size,
@@ -394,7 +430,7 @@ impl AppState {
     pub(crate) fn update_layout_and_draw(&mut self) {
         if self.domain.drawer.surface_mode == SurfaceMode::None
             || !self.domain.drawer.configured
-            || self.renderer.is_none()
+            || self.runtime.renderer.is_none()
         {
             return;
         }
@@ -404,7 +440,7 @@ impl AppState {
             let texts = frame.texts;
             let hitboxes = frame.hitboxes;
             self.domain.drawer.hitboxes = hitboxes;
-            if let Some(ref mut renderer) = self.renderer
+            if let Some(ref mut renderer) = self.runtime.renderer
                 && let Err(e) = renderer.render(&self.domain.theme.theme, &capsules, &[], &texts)
             {
                 eprintln!("Render error: {e}");
@@ -422,24 +458,27 @@ impl AppState {
             }
         }
 
-        let Some(mut renderer) = self.renderer.take() else {
+        let Some(mut renderer) = self.runtime.renderer.take() else {
             return;
         };
         let scene =
-            ui::layout::build_drawer_scene(&mut self.domain, &self.wl.ime_preedit, &mut renderer);
+            ui::layout::build_drawer_scene(&mut self.domain, &self.runtime.wl.ime_preedit, &mut renderer);
         if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
             self.update_ime_cursor_rect(ix, iy, iw, ih);
         }
         self.domain.drawer.hitboxes = scene.hitboxes;
-        if let Err(e) = renderer.render(
+        if let Err(e) = renderer.render_with_overlay(
             &self.domain.theme.theme,
             &scene.capsules,
             &scene.icons,
             &scene.texts,
+            &scene.overlay_capsules,
+            &scene.overlay_icons,
+            &scene.overlay_texts,
         ) {
             eprintln!("Render error: {e}");
         }
-        self.renderer = Some(renderer);
+        self.runtime.renderer = Some(renderer);
         self.domain.drawer.dirty = false;
     }
 
@@ -459,7 +498,9 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("ipc") {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
-            eprintln!("Usage: rice-shell ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|theme toggle|quit>");
+            eprintln!(
+                "Usage: rice-shell ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|theme toggle|quit>"
+            );
             std::process::exit(1);
         }
         if let Err(e) = ipc::send_ipc_command(cmd_args) {
@@ -471,17 +512,17 @@ fn main() {
 
     let replace = args.iter().any(|a| a == "--replace");
     if ipc::is_daemon_running() {
-        if replace {
-            let _ = ipc::send_ipc_command(&["quit".to_string()]);
-            for _ in 0..20 {
-                if !ipc::is_daemon_running() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        } else {
+        if !replace {
             eprintln!("rice-shell is already running. Use --replace to restart.");
             std::process::exit(0);
+        }
+        if let Err(e) = ipc::request_daemon_quit() {
+            eprintln!("Failed to stop the running rice-shell: {e}");
+            std::process::exit(1);
+        }
+        if !ipc::wait_for_daemon_exit(Duration::from_secs(2)) {
+            eprintln!("Timed out waiting for the running rice-shell to exit.");
+            std::process::exit(1);
         }
     }
 
@@ -490,8 +531,8 @@ fn main() {
 
 fn run_daemon() {
     let conn = Connection::connect_to_env().expect("Failed to connect to Wayland display");
-    let (globals, event_queue) =
-        wayland_client::globals::registry_queue_init(&conn).expect("Failed to init Wayland registry");
+    let (globals, event_queue) = wayland_client::globals::registry_queue_init(&conn)
+        .expect("Failed to init Wayland registry");
     let qh = event_queue.handle();
 
     let compositor_state =
@@ -512,7 +553,8 @@ fn run_daemon() {
             persisted.font_size,
             persisted.drawer_width,
             persisted.width_preset,
-        ),
+        )
+        .with_side(persisted.side),
         theme: ThemeState::load(persisted.theme_mode, persisted.accent_override),
         mango: MangoState::default(),
         ai: AiState::new(load_cli_backend()),
@@ -553,15 +595,20 @@ fn run_daemon() {
     };
 
     let mut state = AppState {
-        renderer: None,
-        osd: osd::VolumeOsd::new(),
-        tr_popup: tr_popup::TranslatePopup::new(),
-        wl,
+        runtime: ShellRuntime {
+            renderer: None,
+            osd: osd::VolumeOsd::new(),
+            tr_popup: tr_popup::TranslatePopup::new(),
+            wl,
+            pending_drawer_close: false,
+            drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ai_tx,
+            ai_stdin_tx: None,
+            ipc_tx,
+            clipboard_requests: std::collections::HashMap::new(),
+            clipboard_next_id: 0,
+        },
         domain,
-        pending_drawer_close: false,
-        drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        ai_tx,
-        ipc_tx,
     };
 
     let mut event_loop: EventLoop<AppState> =
@@ -625,7 +672,18 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
+                    AiEvent::ChatStderr { gen_id, text } => {
+                        if state.domain.ai.push_stderr(gen_id, &text)
+                            && state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                            && state.domain.drawer.active_tab == TabId::Ai
+                        {
+                            state.domain.drawer.dirty = true;
+                        }
+                    }
                     AiEvent::ChatDone { gen_id, ok, err } => {
+                        if gen_id == state.domain.ai.gen_id {
+                            state.runtime.ai_stdin_tx = None;
+                        }
                         if state.domain.ai.finish_stream(gen_id, ok, err)
                             && state.domain.drawer.surface_mode == SurfaceMode::Drawer
                             && state.domain.drawer.active_tab == TabId::Ai
@@ -633,30 +691,55 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    AiEvent::TranslateChunk { gen_id, text }
-                        if gen_id == state.tr_popup.gen_id =>
-                    {
-                        state.tr_popup.result.push_str(&text);
-                        state.tr_popup.fit_to_content(&state.wl.conn);
-                        state.tr_popup.dirty = true;
+                    AiEvent::FilePicked { path } => {
+                        match state.domain.ai.add_file_attachment(&path) {
+                            Ok(true) => {
+                                if state.domain.drawer.surface_mode == SurfaceMode::Drawer {
+                                    state.domain.drawer.dirty = true;
+                                }
+                            }
+                            Ok(false) => {
+                                state.runtime.osd.trigger_toast(
+                                    "첨부 파일은 최대 4개까지 가능합니다",
+                                    &state.runtime.wl.compositor_state,
+                                    &state.runtime.wl.layer_shell,
+                                    &state.runtime.wl.qh,
+                                    &state.runtime.wl.conn,
+                                );
+                            }
+                            Err(e) => {
+                                state.runtime.osd.trigger_toast(
+                                    &e,
+                                    &state.runtime.wl.compositor_state,
+                                    &state.runtime.wl.layer_shell,
+                                    &state.runtime.wl.qh,
+                                    &state.runtime.wl.conn,
+                                );
+                            }
+                        }
+                    }
+                    AiEvent::TranslateChunk { gen_id, text } if gen_id == state.runtime.tr_popup.gen_id => {
+                        state.runtime.tr_popup.result.push_str(&text);
+                        state.runtime.tr_popup.fit_to_content(&state.runtime.wl.conn);
+                        state.runtime.tr_popup.dirty = true;
                     }
                     AiEvent::TranslateDone { gen_id, ok, err }
-                        if gen_id == state.tr_popup.gen_id =>
+                        if gen_id == state.runtime.tr_popup.gen_id =>
                     {
-                        state.tr_popup.running = false;
+                        state.runtime.tr_popup.running = false;
                         if ok {
                             if state.domain.translate.record_history(
-                                &state.tr_popup.source,
-                                &state.tr_popup.result,
-                                &state.tr_popup.target_lang,
+                                &state.runtime.tr_popup.source,
+                                &state.runtime.tr_popup.result,
+                                &state.runtime.tr_popup.target_lang,
                             ) {
                                 save_translate_history(&state.domain.translate.history);
                             }
                         } else if let Some(e) = err {
-                            state.tr_popup.error = e;
+                            state.runtime.tr_popup.error = e;
                         }
-                        state.tr_popup.fit_to_content(&state.wl.conn);
-                        state.tr_popup.dirty = true;
+                        state.runtime.tr_popup.fit_to_content(&state.runtime.wl.conn);
+                        state.runtime.tr_popup.dirty = true;
                     }
                     AiEvent::TranslateChunk { gen_id, text }
                         if gen_id == state.domain.translate.gen_id =>
@@ -688,27 +771,31 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
+                    AiEvent::ClipboardDone { request_id, text } => {
+                        state.handle_clipboard_result(request_id, &text);
+                    }
                     AiEvent::CursorOcrDone { text, err } => {
-                        if let Some(clean) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                        if let Some(clean) =
+                            text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
                         {
                             state.domain.translate.popup_cfg =
                                 tr_popup::PopupTranslateConfig::load();
                             state.run_popup_translate(clean);
                         } else if let Some(e) = err {
-                            state.osd.trigger_toast(
+                            state.runtime.osd.trigger_toast(
                                 &e,
-                                &state.wl.compositor_state,
-                                &state.wl.layer_shell,
-                                &state.wl.qh,
-                                &state.wl.conn,
+                                &state.runtime.wl.compositor_state,
+                                &state.runtime.wl.layer_shell,
+                                &state.runtime.wl.qh,
+                                &state.runtime.wl.conn,
                             );
                         } else {
-                            state.osd.trigger_toast(
+                            state.runtime.osd.trigger_toast(
                                 "커서 아래 텍스트 없음",
-                                &state.wl.compositor_state,
-                                &state.wl.layer_shell,
-                                &state.wl.qh,
-                                &state.wl.conn,
+                                &state.runtime.wl.compositor_state,
+                                &state.runtime.wl.layer_shell,
+                                &state.runtime.wl.qh,
+                                &state.runtime.wl.conn,
                             );
                         }
                     }
@@ -718,10 +805,14 @@ fn run_daemon() {
         })
         .expect("Failed to insert ai_rx");
 
-    if let Err(e) = ipc::spawn_ipc_server(state.ipc_tx.clone()) {
-        eprintln!("{e}");
-        std::process::exit(0);
-    }
+    // Keep the identity-checked socket guard alive for the whole daemon loop.
+    let _ipc_socket = match ipc::spawn_ipc_server(state.runtime.ipc_tx.clone()) {
+        Ok(guard) => guard,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
     loop_handle
         .insert_source(ipc_rx, |event, _, state| {
             if let channel::Event::Msg(cmd) = event {
@@ -740,7 +831,7 @@ fn run_daemon() {
         } else {
             None
         };
-        if let Some(osd_t) = state.osd.remaining_timeout() {
+        if let Some(osd_t) = state.runtime.osd.remaining_timeout() {
             timeout = Some(match timeout {
                 Some(t) => t.min(osd_t),
                 None => osd_t,
@@ -749,15 +840,15 @@ fn run_daemon() {
         event_loop
             .dispatch(timeout, &mut state)
             .expect("EventLoop dispatch failed");
-        if state.tr_popup.pending_close {
-            state.tr_popup.close(&state.wl.conn);
+        if state.runtime.tr_popup.pending_close {
+            state.runtime.tr_popup.close(&state.runtime.wl.conn);
         }
-        if state.osd.pending_close {
-            state.osd.pending_close = false;
-            state.osd.close(&state.wl.conn);
+        if state.runtime.osd.pending_close {
+            state.runtime.osd.pending_close = false;
+            state.runtime.osd.close(&state.runtime.wl.conn);
         }
-        if state.pending_drawer_close {
-            state.pending_drawer_close = false;
+        if state.runtime.pending_drawer_close {
+            state.runtime.pending_drawer_close = false;
             state.close_drawer();
         }
         if state.domain.drawer.surface_mode != SurfaceMode::None {
@@ -781,8 +872,8 @@ fn run_daemon() {
                     TabId::Ai | TabId::Translate | TabId::Apps
                 )
             {
-                let vis = (state.domain.drawer.cursor_blink_epoch.elapsed().as_millis() / 530) % 2
-                    == 0;
+                let vis =
+                    (state.domain.drawer.cursor_blink_epoch.elapsed().as_millis() / 530) % 2 == 0;
                 if vis != state.domain.drawer.cursor_visible {
                     state.domain.drawer.cursor_visible = vis;
                     state.domain.drawer.dirty = true;
@@ -793,26 +884,28 @@ fn run_daemon() {
         } else {
             was_animating = false;
         }
-        was_osd_animating = state.osd.step(&state.wl.conn);
+        was_osd_animating = state.runtime.osd.step(&state.runtime.wl.conn);
         if state.domain.drawer.dirty {
             state.update_layout_and_draw();
         }
-        if state.osd.dirty {
-            state.osd.draw(&state.domain.theme.theme, state.domain.drawer.scale);
+        if state.runtime.osd.dirty {
+            state
+                .runtime
+                .osd
+                .draw(&state.domain.theme.theme, state.domain.drawer.scale);
         }
-        if state.tr_popup.dirty {
-            state.tr_popup.draw(
+        if state.runtime.tr_popup.dirty {
+            state.runtime.tr_popup.draw(
                 &state.domain.theme.theme,
                 state.domain.drawer.scale,
-                &state.wl.ime_preedit,
+                &state.runtime.wl.ime_preedit,
             );
         }
     }
     state.close_drawer();
-    state.osd.close(&state.wl.conn);
-    state.tr_popup.close(&state.wl.conn);
+    state.runtime.osd.close(&state.runtime.wl.conn);
+    state.runtime.tr_popup.close(&state.runtime.wl.conn);
     kill_pid(&state.domain.ai.pid);
     kill_pid(&state.domain.translate.pid);
-    kill_pid(&state.tr_popup.pid);
-    let _ = std::fs::remove_file(ipc::socket_path());
+    kill_pid(&state.runtime.tr_popup.pid);
 }

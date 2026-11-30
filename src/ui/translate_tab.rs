@@ -18,6 +18,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
     let sel_bg_col = ctx.sel_bg_col;
     let ime_preedit = ctx.ime_preedit;
     let capsules = &mut *ctx.capsules;
+    let icons = &mut *ctx.icons;
     let texts = &mut *ctx.texts;
     let hitboxes = &mut *ctx.hitboxes;
     let measurer = &mut *ctx.measurer;
@@ -937,6 +938,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         }
     }
     capsules.extend(ui_frame.capsules.drain(..));
+    icons.extend(ui_frame.icons.drain(..));
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
 }
