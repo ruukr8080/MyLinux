@@ -1,18 +1,18 @@
 use std::sync::Arc;
 
 use crate::AppState;
-use crate::app::{AppCommand, SideEffect, SystemThemeOp, reducer};
+use crate::app::{AppCommand, ClipboardRequestKind, SideEffect, SystemThemeOp, reducer};
 use crate::apps::{launch_app, save_app_frecency};
 use crate::cheatsheet::load_mango_keybinds;
-use crate::ipc;
 use crate::mango_ipc;
 use crate::paths;
 use crate::services::{
-    ai_backend::spawn_ai_chat,
-    process::{copy_to_clipboard, kill_pid, read_clipboard},
+    ai_backend,
+    process::{copy_to_clipboard, kill_pid},
     qmk_service::{load_kbd_keymap, resolve_qmk_keymap_path},
     translate_provider::spawn_translate,
 };
+use crate::state::TabId;
 use crate::state::drawer::detect_system_font_size;
 use crate::theme;
 use crate::tr_popup::PopupTranslateConfig;
@@ -20,6 +20,118 @@ use crate::translate_service::save_glossary;
 use crate::ui::ClickAction;
 
 impl AppState {
+    /// Offloads a blocking `wl-paste` call to a worker thread and resumes the
+    /// original intent when `AiEvent::ClipboardDone` arrives on the loop.
+    pub(crate) fn request_clipboard(&mut self, primary: bool, kind: ClipboardRequestKind) {
+        let request_id = self.runtime.clipboard_next_id.wrapping_add(1).max(1);
+        self.runtime.clipboard_next_id = request_id;
+        self.runtime.clipboard_requests.insert(request_id, kind);
+        let tx = self.runtime.ai_tx.clone();
+        std::thread::spawn(move || {
+            let text = crate::services::process::read_clipboard(primary);
+            let _ = tx.send(ai_backend::AiEvent::ClipboardDone { request_id, text });
+        });
+    }
+
+    pub(crate) fn handle_clipboard_result(&mut self, request_id: u64, raw: &str) {
+        let Some(kind) = self.runtime.clipboard_requests.remove(&request_id) else {
+            return;
+        };
+        let clean = raw.trim();
+        match kind {
+            ClipboardRequestKind::AutoloadPrimaryTranslate => {
+                if !clean.is_empty() && clean != self.domain.translate.input.text {
+                    self.domain.translate.input.text = clean.to_string();
+                    self.domain.translate.input.cursor = self.domain.translate.input.text.len();
+                    self.domain.translate.input_scroll = 0.0;
+                    self.clear_selection();
+                    self.dispatch(AppCommand::TriggerTranslate(None));
+                }
+            }
+            ClipboardRequestKind::InjectAiAuth => {
+                if clean.is_empty() {
+                    self.runtime.osd.trigger_toast(
+                        "클립보드가 비어 있습니다",
+                        &self.runtime.wl.compositor_state,
+                        &self.runtime.wl.layer_shell,
+                        &self.runtime.wl.qh,
+                        &self.runtime.wl.conn,
+                    );
+                } else {
+                    let sent = self
+                        .runtime
+                        .ai_stdin_tx
+                        .as_ref()
+                        .is_some_and(|tx| tx.send(format!("{clean}\n")).is_ok());
+                    if sent {
+                        self.domain.ai.mark_auth_code_sent();
+                        self.runtime.osd.trigger_toast(
+                            "✓ 클립보드 인증 코드 전송됨",
+                            &self.runtime.wl.compositor_state,
+                            &self.runtime.wl.layer_shell,
+                            &self.runtime.wl.qh,
+                            &self.runtime.wl.conn,
+                        );
+                    } else {
+                        self.domain.ai.mark_auth_process_exited();
+                        self.runtime.osd.trigger_toast(
+                            "실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요",
+                            &self.runtime.wl.compositor_state,
+                            &self.runtime.wl.layer_shell,
+                            &self.runtime.wl.qh,
+                            &self.runtime.wl.conn,
+                        );
+                    }
+                }
+                self.domain.drawer.dirty = true;
+            }
+            ClipboardRequestKind::PopupTranslate => {
+                if !clean.is_empty() {
+                    self.domain.translate.popup_cfg = PopupTranslateConfig::load();
+                    self.run_popup_translate(clean.to_string());
+                } else {
+                    // Cursor-under-text extraction is itself blocking, so keep it off the loop.
+                    let tx = self.runtime.ai_tx.clone();
+                    std::thread::spawn(move || {
+                        match crate::services::cursor_ocr::extract_text_at_cursor() {
+                            Ok(text) => {
+                                let _ = tx.send(ai_backend::AiEvent::CursorOcrDone {
+                                    text,
+                                    err: None,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ai_backend::AiEvent::CursorOcrDone {
+                                    text: None,
+                                    err: Some(e),
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            ClipboardRequestKind::PasteAndTranslate => {
+                if !clean.is_empty() {
+                    self.domain.translate.input.text = clean.to_string();
+                    self.domain.translate.input.cursor = self.domain.translate.input.text.len();
+                    self.domain.translate.input_scroll = 0.0;
+                    self.clear_selection();
+                    self.reset_ime_input();
+                    self.dispatch(AppCommand::TriggerTranslate(None));
+                }
+            }
+            ClipboardRequestKind::PasteIntoActiveInput => {
+                if !clean.is_empty() {
+                    self.insert_at_cursor(clean);
+                    if self.domain.drawer.active_tab == TabId::Apps {
+                        self.domain.apps.reset_selection();
+                    }
+                    self.domain.drawer.dirty = true;
+                }
+            }
+        }
+    }
+
     pub(crate) fn dispatch(&mut self, cmd: AppCommand) {
         if matches!(
             cmd,
@@ -44,6 +156,7 @@ impl AppState {
                 SideEffect::CloseDrawer => self.close_drawer(),
                 SideEffect::SetDrawerFocus(focused) => self.set_drawer_focus(focused),
                 SideEffect::SyncDrawerSize => self.sync_drawer_size(),
+                SideEffect::SyncDrawerSide => self.sync_drawer_side(),
                 SideEffect::OpenCheatsheet => self.open_cheatsheet(),
                 SideEffect::ResetImeInput => self.reset_ime_input(),
                 SideEffect::MaybeAutoloadPrimaryTranslate => {
@@ -57,8 +170,8 @@ impl AppState {
                 SideEffect::ResetZoomToSystem => {
                     self.domain.drawer.font_size = detect_system_font_size();
                     self.domain.save_drawer_persistence();
-                    self.domain.drawer.dirty = true;
                 }
+                SideEffect::Redraw => self.domain.drawer.dirty = true,
                 SideEffect::SaveGlossary => save_glossary(&self.domain.translate.glossary),
                 SideEffect::SavePopupConfig => self.domain.translate.popup_cfg.save(),
                 SideEffect::ReloadTheme(mode) => self.domain.theme.reload(mode),
@@ -81,85 +194,116 @@ impl AppState {
                     prompt,
                     history,
                     backend,
-                    env_agent,
+                    model_id,
                 } => {
-                    spawn_ai_chat(
+                    let (stdin_tx, stdin_rx) = std::sync::mpsc::channel();
+                    self.runtime.ai_stdin_tx = Some(stdin_tx);
+                    ai_backend::spawn_chat(
                         gen_id,
                         prompt,
                         history,
                         backend,
-                        env_agent,
+                        Some(model_id),
                         Arc::clone(&self.domain.ai.pid),
-                        self.ai_tx.clone(),
+                        stdin_rx,
+                        self.runtime.ai_tx.clone(),
                     );
                 }
-                SideEffect::KillAiProcess => kill_pid(&self.domain.ai.pid),
+                SideEffect::SendAiStdin(code) => {
+                    let clean = code.trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let sent = self
+                        .runtime
+                        .ai_stdin_tx
+                        .as_ref()
+                        .is_some_and(|tx| tx.send(format!("{clean}\n")).is_ok());
+                    if sent {
+                        self.domain.ai.mark_auth_code_sent();
+                        self.runtime.osd.trigger_toast(
+                            "✓ 인증 코드 전송됨",
+                            &self.runtime.wl.compositor_state,
+                            &self.runtime.wl.layer_shell,
+                            &self.runtime.wl.qh,
+                            &self.runtime.wl.conn,
+                        );
+                    } else {
+                        self.domain.ai.mark_auth_process_exited();
+                        self.runtime.osd.trigger_toast(
+                            "실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요",
+                            &self.runtime.wl.compositor_state,
+                            &self.runtime.wl.layer_shell,
+                            &self.runtime.wl.qh,
+                            &self.runtime.wl.conn,
+                        );
+                    }
+                }
+                SideEffect::InjectAiAuthFromClipboard => {
+                    self.request_clipboard(false, ClipboardRequestKind::InjectAiAuth);
+                }
+                SideEffect::OpenUrl(url) => {
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(&url)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
+                SideEffect::OpenAiAuthTerminal(backend) => {
+                    ai_backend::spawn_auth_terminal(&backend);
+                }
+                SideEffect::KillAiProcess => {
+                    self.runtime.ai_stdin_tx = None;
+                    kill_pid(&self.domain.ai.pid);
+                }
                 SideEffect::SpawnTranslate { gen_id, req } => {
                     spawn_translate(
                         gen_id,
                         req,
                         Arc::clone(&self.domain.translate.pid),
-                        self.ai_tx.clone(),
+                        self.runtime.ai_tx.clone(),
                     );
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
                 SideEffect::TriggerPopupTranslateFromClipboard => {
-                    // 1. Primary selection (dragged text) first; clipboard fallback removed.
-                    let clean = read_clipboard(true).trim().to_string();
-                    if !clean.is_empty() {
-                        self.domain.translate.popup_cfg = PopupTranslateConfig::load();
-                        self.run_popup_translate(clean);
-                    } else {
-                        // 2. Extract text under cursor asynchronously via grim + oar-ocr.
-                        let tx = self.ai_tx.clone();
-                        std::thread::spawn(move || {
-                            match crate::services::cursor_ocr::extract_text_at_cursor() {
-                                Ok(text) => {
-                                    let _ = tx.send(crate::services::ai_backend::AiEvent::CursorOcrDone {
-                                        text,
-                                        err: None,
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(crate::services::ai_backend::AiEvent::CursorOcrDone {
-                                        text: None,
-                                        err: Some(e),
-                                    });
-                                }
-                            }
-                        });
-                    }
+                    // Primary selection first; the handler falls back to cursor OCR.
+                    self.request_clipboard(true, ClipboardRequestKind::PopupTranslate);
                 }
                 SideEffect::RetranslateOpenPopup => {
-                    let src = self.tr_popup.source.clone();
+                    let src = self.runtime.tr_popup.source.clone();
                     if !src.is_empty() {
                         self.run_popup_translate(src);
                     }
                 }
-                SideEffect::CloseTranslatePopup => self.tr_popup.close(&self.wl.conn),
+                SideEffect::CloseTranslatePopup => {
+                    self.runtime.tr_popup.close(&self.runtime.wl.conn)
+                }
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
-                SideEffect::AttachClipboardToAi => {
-                    let clip = read_clipboard(false);
-                    if !clip.trim().is_empty() {
-                        self.domain.ai.add_clipboard_attachment(clip);
-                    } else if self.domain.ai.attachments.len() < 4 {
-                        self.domain.ai.add_clipboard_attachment(format!(
-                            "context-{}.txt",
-                            self.domain.ai.attachments.len() + 1
-                        ));
-                    }
-                    self.domain.drawer.dirty = true;
+                SideEffect::PickFileForAi => {
+                    let tx = self.runtime.ai_tx.clone();
+                    let start_dir = paths::home_dir().to_string_lossy().into_owned();
+                    std::thread::spawn(move || {
+                        let Ok(out) = std::process::Command::new("kdialog")
+                            .args(["--getopenfilename", &start_dir])
+                            .output()
+                        else {
+                            return;
+                        };
+                        if !out.status.success() {
+                            return;
+                        }
+                        let raw = String::from_utf8_lossy(&out.stdout);
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() {
+                            let _ = tx.send(ai_backend::AiEvent::FilePicked {
+                                path: std::path::PathBuf::from(trimmed),
+                            });
+                        }
+                    });
                 }
                 SideEffect::PasteClipboardAndTranslate => {
-                    let clip = read_clipboard(false);
-                    if !clip.trim().is_empty() {
-                        self.domain.translate.input.text = clip.trim().to_string();
-                        self.domain.translate.input.cursor = self.domain.translate.input.text.len();
-                        self.domain.translate.input_scroll = 0.0;
-                        self.clear_selection();
-                        self.reset_ime_input();
-                        self.dispatch(AppCommand::TriggerTranslate(None));
-                    }
+                    self.request_clipboard(false, ClipboardRequestKind::PasteAndTranslate);
                 }
                 SideEffect::LaunchApp(cmd) => launch_app(&cmd),
                 SideEffect::SaveAppFrecency => save_app_frecency(&self.domain.apps.frecency),
@@ -168,7 +312,6 @@ impl AppState {
                 SideEffect::RefreshKbdAndKeybinds => {
                     self.domain.kbd.keymap = load_kbd_keymap();
                     self.domain.kbd.cheatsheet_sections = load_mango_keybinds();
-                    self.domain.drawer.dirty = true;
                 }
                 SideEffect::OpenKbdKeymapEditor => {
                     let keymap_path = resolve_qmk_keymap_path()
@@ -185,27 +328,20 @@ impl AppState {
                         "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nano}} \"{p}\"'"
                     ));
                 }
-                SideEffect::TriggerOsdVolume(act) => self.osd.trigger(
+                SideEffect::TriggerOsdVolume(act) => self.runtime.osd.trigger(
                     act,
-                    &self.wl.compositor_state,
-                    &self.wl.layer_shell,
-                    &self.wl.qh,
-                    &self.wl.conn,
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
                 ),
-                SideEffect::TriggerOsdToast(msg) => self.osd.trigger_toast(
+                SideEffect::TriggerOsdToast(msg) => self.runtime.osd.trigger_toast(
                     &msg,
-                    &self.wl.compositor_state,
-                    &self.wl.layer_shell,
-                    &self.wl.qh,
-                    &self.wl.conn,
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
                 ),
-                SideEffect::RestartShell => {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::fs::remove_file(ipc::socket_path());
-                        use std::os::unix::process::CommandExt;
-                        let _ = std::process::Command::new(exe).exec();
-                    }
-                }
             }
         }
     }

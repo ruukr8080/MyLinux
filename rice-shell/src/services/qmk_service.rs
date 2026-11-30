@@ -19,7 +19,6 @@ pub struct KbdKeymapData {
 fn resolve_kbd_file(rel: &str) -> Option<PathBuf> {
     let candidates = [
         paths::kbd_config_dir().join(rel),
-        paths::workspace_root().join("config/KBD").join(rel),
         paths::home_dir().join(".config/KBD").join(rel),
     ];
     candidates.into_iter().find(|p| p.exists())

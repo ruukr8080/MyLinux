@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use crate::OutputTextBox;
-use crate::renderer::{CapsuleInstance, TextAlign, TextItem, TextSpan};
+use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
 use crate::state::ai_state::{STREAM_FADE_MS, StreamChunkMark};
 use crate::theme::{self, Theme};
 use crate::ui::{ClickAction, HitBox, TextMeasurer, UiFrame};
@@ -1003,6 +1003,7 @@ pub(crate) fn render_markdown_blocks(
     fade_marks: Option<&[StreamChunkMark]>,
     measurer: &mut dyn TextMeasurer,
     capsules: &mut Vec<CapsuleInstance>,
+    icons: &mut Vec<IconItem>,
     texts: &mut Vec<TextItem>,
     hitboxes: &mut Vec<HitBox>,
     output_text_boxes: &mut Vec<OutputTextBox>,
@@ -1122,6 +1123,7 @@ pub(crate) fn render_markdown_blocks(
                                     ClickAction::CopyCodeBlock(m_idx, idx),
                                 );
                                 capsules.extend(cp_ui.capsules);
+                                icons.extend(cp_ui.icons);
                                 texts.extend(cp_ui.texts);
                                 hitboxes.extend(cp_ui.hitboxes);
                             }

@@ -63,7 +63,7 @@ impl AppState {
         if !buf.undo() {
             return false;
         }
-        self.wl.ime_preedit.clear();
+        self.runtime.wl.ime_preedit.clear();
         self.domain.drawer.reset_cursor_blink();
         if tab == TabId::Apps {
             self.domain.apps.reset_selection();
@@ -82,7 +82,7 @@ impl AppState {
         if !buf.redo() {
             return false;
         }
-        self.wl.ime_preedit.clear();
+        self.runtime.wl.ime_preedit.clear();
         self.domain.drawer.reset_cursor_blink();
         if tab == TabId::Apps {
             self.domain.apps.reset_selection();
@@ -91,18 +91,18 @@ impl AppState {
     }
 
     pub(crate) fn reset_ime_input(&mut self) {
-        let had_ime = !self.wl.ime_preedit.is_empty()
-            || self.wl.ime_pending_preedit.is_some()
-            || self.wl.ime_pending_commit.is_some();
-        self.wl.ime_preedit.clear();
-        self.wl.ime_pending_preedit = None;
-        self.wl.ime_pending_commit = None;
-        if had_ime && let Some(ref ti) = self.wl.text_input {
+        let had_ime = !self.runtime.wl.ime_preedit.is_empty()
+            || self.runtime.wl.ime_pending_preedit.is_some()
+            || self.runtime.wl.ime_pending_commit.is_some();
+        self.runtime.wl.ime_preedit.clear();
+        self.runtime.wl.ime_pending_preedit = None;
+        self.runtime.wl.ime_pending_commit = None;
+        if had_ime && let Some(ref ti) = self.runtime.wl.text_input {
             ti.disable();
             if self.domain.drawer.drawer_focused {
                 ti.enable();
                 ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
-                let [x, y, w, h] = self.wl.ime_cursor_rect;
+                let [x, y, w, h] = self.runtime.wl.ime_cursor_rect;
                 ti.set_cursor_rectangle(x, y, w, h);
                 ti.commit();
             }
@@ -110,18 +110,18 @@ impl AppState {
     }
 
     pub(crate) fn commit_ime_preedit(&mut self) {
-        if !self.wl.ime_preedit.is_empty() {
-            let pre = std::mem::take(&mut self.wl.ime_preedit);
+        if !self.runtime.wl.ime_preedit.is_empty() {
+            let pre = std::mem::take(&mut self.runtime.wl.ime_preedit);
             self.insert_at_cursor(&pre);
         }
-        self.wl.ime_pending_preedit = None;
-        self.wl.ime_pending_commit = None;
-        if let Some(ref ti) = self.wl.text_input {
+        self.runtime.wl.ime_pending_preedit = None;
+        self.runtime.wl.ime_pending_commit = None;
+        if let Some(ref ti) = self.runtime.wl.text_input {
             ti.disable();
             if self.domain.drawer.drawer_focused {
                 ti.enable();
                 ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
-                let [x, y, w, h] = self.wl.ime_cursor_rect;
+                let [x, y, w, h] = self.runtime.wl.ime_cursor_rect;
                 ti.set_cursor_rectangle(x, y, w, h);
                 ti.commit();
             }
@@ -136,10 +136,10 @@ impl AppState {
             (w_px / s).round().max(1.0) as i32,
             (h_px / s).round().max(1.0) as i32,
         ];
-        if rect != self.wl.ime_cursor_rect {
-            self.wl.ime_cursor_rect = rect;
+        if rect != self.runtime.wl.ime_cursor_rect {
+            self.runtime.wl.ime_cursor_rect = rect;
             if self.domain.drawer.drawer_focused
-                && let Some(ref ti) = self.wl.text_input
+                && let Some(ref ti) = self.runtime.wl.text_input
             {
                 ti.set_cursor_rectangle(rect[0], rect[1], rect[2], rect[3]);
                 ti.commit();
@@ -211,7 +211,7 @@ impl AppState {
 
     pub(crate) fn move_cursor_home(&mut self, extend: bool) {
         self.domain.drawer.reset_cursor_blink();
-        let to_doc = self.wl.ctrl_down;
+        let to_doc = self.runtime.wl.ctrl_down;
         if let Some(b) = self.active_input_buf_mut() {
             if to_doc {
                 if extend && b.sel_anchor.is_none() {
@@ -228,7 +228,7 @@ impl AppState {
 
     pub(crate) fn move_cursor_end(&mut self, extend: bool) {
         self.domain.drawer.reset_cursor_blink();
-        let to_doc = self.wl.ctrl_down;
+        let to_doc = self.runtime.wl.ctrl_down;
         if let Some(b) = self.active_input_buf_mut() {
             if to_doc {
                 if extend && b.sel_anchor.is_none() {
@@ -262,7 +262,7 @@ impl AppState {
         else {
             return;
         };
-        let next_pos = self.renderer.as_mut().map(|r| {
+        let next_pos = self.runtime.renderer.as_mut().map(|r| {
             let line_h = bfs * 1.25;
             let (cx, cy) = r.measure_cursor_offset(&buf_copy, cur, bw, 100_000.0, bfs);
             let target_y = cy + (delta_lines as f32) * line_h + line_h * 0.4;

@@ -6,3 +6,7 @@ target/
 .env
 .env.*
 *secret*
+mango/
+crkbd_QMK/
+keymap/
+README.md

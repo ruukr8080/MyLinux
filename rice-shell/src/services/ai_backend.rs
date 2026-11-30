@@ -1,11 +1,133 @@
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::env;
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::AtomicU32};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, atomic::AtomicU32, mpsc};
 
-use crate::paths;
-use crate::services::process::{CommandSpec, ProviderEnv, kill_pid, spawn_streaming_command};
-use crate::services::qmk_service;
+use crate::services::process::{
+    CommandSpec, ProviderEnv, kill_pid, spawn_streaming_command_with_io,
+};
+
+pub const DEFAULT_BACKEND_ID: &str = "gemini";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiModel {
+    Neon40,
+    Carbon40,
+    Argon40,
+    Hydrogen40,
+    Flash38,
+    Opus55,
+    Sonnet55,
+}
+
+impl AiModel {
+    pub const ALL: [AiModel; 7] = [
+        AiModel::Neon40,
+        AiModel::Carbon40,
+        AiModel::Argon40,
+        AiModel::Hydrogen40,
+        AiModel::Flash38,
+        AiModel::Opus55,
+        AiModel::Sonnet55,
+    ];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Neon40 => "Neon 4.0",
+            Self::Carbon40 => "Carbon 4.0",
+            Self::Argon40 => "Argon 4.0",
+            Self::Hydrogen40 => "Hydrogen 4.0",
+            Self::Flash38 => "Flash 3.8",
+            Self::Opus55 => "Opus 5.5",
+            Self::Sonnet55 => "Sonnet 5.5",
+        }
+    }
+
+    pub const fn supports_xhigh(self) -> bool {
+        matches!(self, Self::Neon40 | Self::Hydrogen40)
+    }
+
+    pub const fn base_id(self) -> &'static str {
+        match self {
+            Self::Neon40 => "gemini-4-neon",
+            Self::Carbon40 => "gemini-4-carbon",
+            Self::Argon40 => "gemini-4-argon",
+            Self::Hydrogen40 => "gemini-4-hydrogen",
+            Self::Flash38 => "gemini-3.8-flash",
+            Self::Opus55 => "claude-opus-5-5",
+            Self::Sonnet55 => "claude-sonnet-5-5",
+        }
+    }
+
+    #[cfg(test)]
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::Neon40)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiEffort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+}
+
+impl AiEffort {
+    pub const ALL: [AiEffort; 4] = [
+        AiEffort::Low,
+        AiEffort::Medium,
+        AiEffort::High,
+        AiEffort::XHigh,
+    ];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::XHigh => "XHigh",
+        }
+    }
+
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+        }
+    }
+
+    pub const fn is_high_tier(self) -> bool {
+        matches!(self, Self::High | Self::XHigh)
+    }
+
+    #[cfg(test)]
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&e| e == self).unwrap_or(1);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::Medium)
+    }
+}
+
+/// Resolves the exact `agy models` identifier for the selected `(model, effort)` pair.
+/// Models that do not support `xhigh` automatically fall back to `high`.
+pub fn resolve_agy_model_id(model: AiModel, effort: AiEffort) -> String {
+    let effective_effort = match effort {
+        AiEffort::XHigh if !model.supports_xhigh() => AiEffort::High,
+        other => other,
+    };
+    format!("{}-{}", model.base_id(), effective_effort.suffix())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -16,26 +138,41 @@ pub struct ChatMessage {
 #[derive(Debug, Clone)]
 pub enum AiEvent {
     ChatChunk { gen_id: u64, text: String },
+    ChatStderr { gen_id: u64, text: String },
     ChatDone { gen_id: u64, ok: bool, err: Option<String> },
+    FilePicked { path: PathBuf },
     TranslateChunk { gen_id: u64, text: String },
     TranslateDone { gen_id: u64, ok: bool, err: Option<String> },
     CursorOcrDone { text: Option<String>, err: Option<String> },
+    ClipboardDone { request_id: u64, text: String },
 }
 
-/// Strategy trait for pluggable AI chat CLI/service backends.
-pub trait AiBackend: Send + Sync {
+/// Adapter trait encapsulating CLI invocation, environment isolation, and interactive OAuth
+/// terminal launch for each AI backend (`gemini`, `agy`, `claude`, `codex`).
+pub trait AiBackendAdapter: Send + Sync {
     fn id(&self) -> &'static str;
-    fn build_command(&self, full_prompt: &str, env: &ProviderEnv) -> Result<CommandSpec, String>;
+    fn build_chat_command(
+        &self,
+        full_prompt: &str,
+        model_id: Option<&str>,
+        env: &ProviderEnv,
+    ) -> Result<CommandSpec, String>;
+    fn build_auth_terminal_command(&self, env: &ProviderEnv) -> CommandSpec;
 }
 
-pub struct GeminiBackend;
+pub struct GeminiAdapter;
 
-impl AiBackend for GeminiBackend {
+impl AiBackendAdapter for GeminiAdapter {
     fn id(&self) -> &'static str {
         "gemini"
     }
 
-    fn build_command(&self, full_prompt: &str, _env: &ProviderEnv) -> Result<CommandSpec, String> {
+    fn build_chat_command(
+        &self,
+        full_prompt: &str,
+        _model_id: Option<&str>,
+        _env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
             program: PathBuf::from("stdbuf"),
             args: vec![
@@ -49,16 +186,39 @@ impl AiBackend for GeminiBackend {
             env: Vec::new(),
         })
     }
+
+    fn build_auth_terminal_command(&self, _env: &ProviderEnv) -> CommandSpec {
+        CommandSpec {
+            program: PathBuf::from("kitty"),
+            args: vec![
+                "--title".into(),
+                "Gemini OAuth Login".into(),
+                "-e".into(),
+                "gemini".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
 }
 
-pub struct AgyBackend;
+pub struct AgyAdapter;
 
-impl AiBackend for AgyBackend {
+impl AiBackendAdapter for AgyAdapter {
     fn id(&self) -> &'static str {
         "agy"
     }
 
-    fn build_command(&self, full_prompt: &str, env: &ProviderEnv) -> Result<CommandSpec, String> {
+    fn build_chat_command(
+        &self,
+        full_prompt: &str,
+        model_id: Option<&str>,
+        env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
+        let effective_model = model_id
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(env.agy_model.as_str());
         Ok(CommandSpec {
             program: PathBuf::from("stdbuf"),
             args: vec![
@@ -66,7 +226,7 @@ impl AiBackend for AgyBackend {
                 "-eL".into(),
                 "agy".into(),
                 "--model".into(),
-                env.agy_model.clone(),
+                effective_model.to_string(),
                 "-p".into(),
                 full_prompt.to_string(),
             ],
@@ -74,79 +234,162 @@ impl AiBackend for AgyBackend {
             env: vec![("HOME".into(), env.agy_home.to_string_lossy().into_owned())],
         })
     }
+
+    fn build_auth_terminal_command(&self, env: &ProviderEnv) -> CommandSpec {
+        CommandSpec {
+            program: PathBuf::from("kitty"),
+            args: vec![
+                "--title".into(),
+                "AGY OAuth Login".into(),
+                "-e".into(),
+                "env".into(),
+                format!("HOME={}", env.agy_home.display()),
+                "agy".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
+}
+
+pub struct ClaudeAdapter;
+
+impl AiBackendAdapter for ClaudeAdapter {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn build_chat_command(
+        &self,
+        full_prompt: &str,
+        _model_id: Option<&str>,
+        _env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
+        Ok(CommandSpec {
+            program: PathBuf::from("stdbuf"),
+            args: vec![
+                "-oL".into(),
+                "-eL".into(),
+                "claude".into(),
+                "-p".into(),
+                full_prompt.to_string(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn build_auth_terminal_command(&self, _env: &ProviderEnv) -> CommandSpec {
+        CommandSpec {
+            program: PathBuf::from("kitty"),
+            args: vec![
+                "--title".into(),
+                "Claude OAuth Login".into(),
+                "-e".into(),
+                "claude".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
+}
+
+pub struct CodexAdapter;
+
+impl AiBackendAdapter for CodexAdapter {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+
+    fn build_chat_command(
+        &self,
+        full_prompt: &str,
+        _model_id: Option<&str>,
+        _env: &ProviderEnv,
+    ) -> Result<CommandSpec, String> {
+        Ok(CommandSpec {
+            program: PathBuf::from("stdbuf"),
+            args: vec![
+                "-oL".into(),
+                "-eL".into(),
+                "codex".into(),
+                "exec".into(),
+                full_prompt.to_string(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn build_auth_terminal_command(&self, _env: &ProviderEnv) -> CommandSpec {
+        CommandSpec {
+            program: PathBuf::from("kitty"),
+            args: vec![
+                "--title".into(),
+                "Codex OAuth Login".into(),
+                "-e".into(),
+                "codex".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
 }
 
 pub struct AiBackendRegistry {
-    backends: Vec<Box<dyn AiBackend>>,
+    backends: Vec<Box<dyn AiBackendAdapter>>,
 }
 
 impl AiBackendRegistry {
     pub fn default_registry() -> Self {
         Self {
-            backends: vec![Box::new(GeminiBackend), Box::new(AgyBackend)],
+            backends: vec![
+                Box::new(GeminiAdapter),
+                Box::new(AgyAdapter),
+                Box::new(ClaudeAdapter),
+                Box::new(CodexAdapter),
+            ],
         }
     }
 
-    pub fn resolve(&self, id: &str) -> &dyn AiBackend {
+    pub fn resolve(&self, id: &str) -> &dyn AiBackendAdapter {
         self.backends
             .iter()
             .find(|b| b.id() == id)
             .unwrap_or(&self.backends[0])
             .as_ref()
     }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.backends.iter().any(|b| b.id() == id)
+    }
 }
 
-pub fn build_env_agent_context() -> String {
-    let xdg_cfg = paths::config_home().to_string_lossy().into_owned();
-    let xdg_data = paths::data_home().to_string_lossy().into_owned();
-    let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "mango".to_string());
-    let wayland = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
+pub fn is_supported_backend(id: &str) -> bool {
+    AiBackendRegistry::default_registry().contains(id)
+}
 
-    let mut ctx = String::from(
-        "[전담 역할 지침]\n\
-        너는 오직 사용자의 키보드 키매핑(Corne v4 QMK) 및 현재 데스크톱 환경(41dev · MangoWM Wayland · Waybar · Kitty · Fuzzel · rice-shell)만을 전담 주관하는 AI 에이전트다.\n\
-        이 범위(키매핑, 단축키, 창 관리자 설정, 셸/위젯 환경)를 벗어나는 일반 코딩·잡담·무관한 작업 요청에는 정중히 전담 범위를 벗어나 안내할 수 없음을 알리고 키매핑/데스크톱 환경 관련 질문만 처리한다.\n\
-        답변은 한국어로 간결하게 작성하고, 단축키/CLI 명령을 설명할 때는 약어의 어원과 설계 의도를 함께 설명한다.\n\n",
-    );
+pub fn auth_terminal_command(backend_id: &str, env: &ProviderEnv) -> CommandSpec {
+    let registry = AiBackendRegistry::default_registry();
+    registry.resolve(backend_id).build_auth_terminal_command(env)
+}
 
-    ctx.push_str(&format!(
-        "[현재 실행 세션]\n\
-        - XDG_CURRENT_DESKTOP={desktop}, WAYLAND_DISPLAY={wayland}\n\
-        - XDG_CONFIG_HOME={xdg_cfg}\n\
-        - XDG_DATA_HOME={xdg_data}\n\
-        - 주요 설정: {xdg_cfg}/mango/config.conf, {xdg_cfg}/mango/bind.conf, {xdg_cfg}/mango/keymodes.toml, ~/.rice-dev/src/qmk_firmware/keyboards/crkbd/rev4_1/standard/keymaps/han/keymap.c\n\n"
-    ));
-
-    let kbd = qmk_service::load_kbd_keymap();
-    if !kbd.layers.is_empty() {
-        ctx.push_str(&format!("[키보드 키맵 ({})]\n", kbd.source));
-        for layer in &kbd.layers {
-            let summary = layer
-                .keys
-                .iter()
-                .enumerate()
-                .filter(|(_, k)| k.as_str() != "·" && k.as_str() != "▽")
-                .map(|(i, k)| format!("{i}:{k}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            ctx.push_str(&format!("- L{} ({}): {}\n", layer.index, layer.name, summary));
-        }
-        ctx.push('\n');
+pub fn spawn_auth_terminal(backend_id: &str) {
+    let env = ProviderEnv::from_system();
+    let spec = auth_terminal_command(backend_id, &env);
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args);
+    if let Some(ref cwd) = spec.cwd {
+        cmd.current_dir(cwd);
     }
-
-    let sections = crate::cheatsheet::load_mango_keybinds();
-    if !sections.is_empty() {
-        ctx.push_str("[설정된 MangoWC 및 드로어 단축키]\n");
-        for sec in &sections {
-            ctx.push_str(&format!("## {}\n", sec.title));
-            for item in &sec.items {
-                ctx.push_str(&format!("- {} : {}\n", item.combo, item.desc));
-            }
-        }
-        ctx.push('\n');
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
     }
-
-    ctx
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 pub fn build_chat_prompt(prompt: &str, history: &[ChatMessage], env_context: Option<&str>) -> String {
@@ -174,28 +417,25 @@ pub fn build_chat_prompt(prompt: &str, history: &[ChatMessage], env_context: Opt
     full_prompt
 }
 
-pub fn spawn_ai_chat(
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_chat(
     gen_id: u64,
     prompt: String,
     history: Vec<ChatMessage>,
     backend_id: String,
-    env_agent: bool,
+    model_id: Option<String>,
     pid_slot: Arc<AtomicU32>,
+    stdin_rx: mpsc::Receiver<String>,
     tx: Sender<AiEvent>,
 ) {
     kill_pid(&pid_slot);
 
-    let env_ctx = if env_agent {
-        Some(build_env_agent_context())
-    } else {
-        None
-    };
-    let full_prompt = build_chat_prompt(&prompt, &history, env_ctx.as_deref());
+    let full_prompt = build_chat_prompt(&prompt, &history, None);
     let env = ProviderEnv::from_system();
     let registry = AiBackendRegistry::default_registry();
     let backend = registry.resolve(&backend_id);
 
-    let spec = match backend.build_command(&full_prompt, &env) {
+    let spec = match backend.build_chat_command(&full_prompt, model_id.as_deref(), &env) {
         Ok(s) => s,
         Err(e) => {
             let _ = tx.send(AiEvent::ChatDone {
@@ -208,14 +448,19 @@ pub fn spawn_ai_chat(
     };
 
     let tx_chunk = tx.clone();
-    spawn_streaming_command(
+    let tx_err = tx.clone();
+    spawn_streaming_command_with_io(
         spec,
         env.secrets_path,
         "CLI",
         pid_slot,
+        Some(stdin_rx),
         move |text| {
             let _ = tx_chunk.send(AiEvent::ChatChunk { gen_id, text });
         },
+        Some(move |text| {
+            let _ = tx_err.send(AiEvent::ChatStderr { gen_id, text });
+        }),
         move |ok, err| {
             let _ = tx.send(AiEvent::ChatDone { gen_id, ok, err });
         },
@@ -238,27 +483,176 @@ mod tests {
     }
 
     #[test]
-    fn backend_registry_resolves_and_builds_commands() {
+    fn resolve_agy_model_id_maps_all_models_and_xhigh_fallback() {
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Neon40, AiEffort::Low),
+            "gemini-4-neon-low"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Neon40, AiEffort::Medium),
+            "gemini-4-neon-medium"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Neon40, AiEffort::High),
+            "gemini-4-neon-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Neon40, AiEffort::XHigh),
+            "gemini-4-neon-xhigh"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Hydrogen40, AiEffort::XHigh),
+            "gemini-4-hydrogen-xhigh"
+        );
+
+        // Models without xhigh automatically fall back to high
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Carbon40, AiEffort::XHigh),
+            "gemini-4-carbon-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Argon40, AiEffort::XHigh),
+            "gemini-4-argon-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Flash38, AiEffort::XHigh),
+            "gemini-3.8-flash-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Opus55, AiEffort::XHigh),
+            "claude-opus-5-5-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Sonnet55, AiEffort::XHigh),
+            "claude-sonnet-5-5-high"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Opus55, AiEffort::Medium),
+            "claude-opus-5-5-medium"
+        );
+        assert_eq!(
+            resolve_agy_model_id(AiModel::Sonnet55, AiEffort::Low),
+            "claude-sonnet-5-5-low"
+        );
+    }
+
+    #[test]
+    fn model_and_effort_cycle_wrap_around() {
+        let mut m = AiModel::Neon40;
+        for expected in [
+            AiModel::Carbon40,
+            AiModel::Argon40,
+            AiModel::Hydrogen40,
+            AiModel::Flash38,
+            AiModel::Opus55,
+            AiModel::Sonnet55,
+            AiModel::Neon40,
+        ] {
+            m = m.next();
+            assert_eq!(m, expected);
+        }
+
+        let mut e = AiEffort::Low;
+        for expected in [
+            AiEffort::Medium,
+            AiEffort::High,
+            AiEffort::XHigh,
+            AiEffort::Low,
+        ] {
+            e = e.next();
+            assert_eq!(e, expected);
+        }
+    }
+
+    #[test]
+    fn backend_registry_resolves_and_builds_chat_commands() {
         let reg = AiBackendRegistry::default_registry();
         let env = test_env();
 
         let gem = reg.resolve("gemini");
         assert_eq!(gem.id(), "gemini");
-        let g_spec = gem.build_command("hi", &env).unwrap();
+        let g_spec = gem.build_chat_command("hi", None, &env).unwrap();
         assert_eq!(g_spec.program, PathBuf::from("stdbuf"));
         assert_eq!(g_spec.args, vec!["-oL", "-eL", "gemini", "-p", "hi"]);
+        assert!(g_spec.env.is_empty());
 
         let agy = reg.resolve("agy");
         assert_eq!(agy.id(), "agy");
-        let a_spec = agy.build_command("hi", &env).unwrap();
+        let a_default = agy.build_chat_command("hi", None, &env).unwrap();
         assert_eq!(
-            a_spec.args,
+            a_default.args,
             vec!["-oL", "-eL", "agy", "--model", "test-model", "-p", "hi"]
         );
-        assert_eq!(a_spec.env, vec![("HOME".into(), "/tmp/agy-home".into())]);
+        assert_eq!(a_default.env, vec![("HOME".into(), "/tmp/agy-home".into())]);
+
+        let a_explicit = agy
+            .build_chat_command("hi", Some("claude-opus-5-5-high"), &env)
+            .unwrap();
+        assert_eq!(
+            a_explicit.args,
+            vec![
+                "-oL",
+                "-eL",
+                "agy",
+                "--model",
+                "claude-opus-5-5-high",
+                "-p",
+                "hi",
+            ]
+        );
+
+        let claude = reg.resolve("claude");
+        assert_eq!(claude.id(), "claude");
+        let c_spec = claude.build_chat_command("hi", None, &env).unwrap();
+        assert_eq!(c_spec.args, vec!["-oL", "-eL", "claude", "-p", "hi"]);
+
+        let codex = reg.resolve("codex");
+        assert_eq!(codex.id(), "codex");
+        let x_spec = codex.build_chat_command("hi", None, &env).unwrap();
+        assert_eq!(x_spec.args, vec!["-oL", "-eL", "codex", "exec", "hi"]);
 
         // Unknown falls back to default (gemini)
         assert_eq!(reg.resolve("unknown").id(), "gemini");
+        assert!(is_supported_backend("claude"));
+        assert!(is_supported_backend("codex"));
+        assert!(!is_supported_backend("unknown"));
+    }
+
+    #[test]
+    fn auth_terminal_command_isolates_agy_home_and_supports_all_backends() {
+        let env = test_env();
+
+        let agy_auth = auth_terminal_command("agy", &env);
+        assert_eq!(agy_auth.program, PathBuf::from("kitty"));
+        assert_eq!(
+            agy_auth.args,
+            vec![
+                "--title",
+                "AGY OAuth Login",
+                "-e",
+                "env",
+                "HOME=/tmp/agy-home",
+                "agy",
+            ]
+        );
+
+        let gem_auth = auth_terminal_command("gemini", &env);
+        assert_eq!(
+            gem_auth.args,
+            vec!["--title", "Gemini OAuth Login", "-e", "gemini"]
+        );
+
+        let claude_auth = auth_terminal_command("claude", &env);
+        assert_eq!(
+            claude_auth.args,
+            vec!["--title", "Claude OAuth Login", "-e", "claude"]
+        );
+
+        let codex_auth = auth_terminal_command("codex", &env);
+        assert_eq!(
+            codex_auth.args,
+            vec!["--title", "Codex OAuth Login", "-e", "codex"]
+        );
     }
 
     #[test]

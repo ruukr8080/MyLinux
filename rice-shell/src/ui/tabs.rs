@@ -5,6 +5,8 @@ use crate::ui::{self, ClickAction, HitBox, TextMeasurer, UiFrame};
 pub(crate) struct TabDrawCtx<'a> {
     pub s: f32,
     pub ui: f32,
+    pub panel_w: f32,
+    pub panel_h: f32,
     pub avail_w: f32,
     pub body_x: f32,
     pub body_y: f32,
@@ -18,6 +20,9 @@ pub(crate) struct TabDrawCtx<'a> {
     pub capsules: &'a mut Vec<CapsuleInstance>,
     pub icons: &'a mut Vec<IconItem>,
     pub texts: &'a mut Vec<TextItem>,
+    pub overlay_capsules: &'a mut Vec<CapsuleInstance>,
+    pub overlay_icons: &'a mut Vec<IconItem>,
+    pub overlay_texts: &'a mut Vec<TextItem>,
     pub hitboxes: &'a mut Vec<HitBox>,
     pub measurer: &'a mut dyn TextMeasurer,
     pub desired_ime_rect: &'a mut Option<[f32; 4]>,

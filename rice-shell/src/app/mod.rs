@@ -6,6 +6,7 @@ use crate::osd::VolumeAction;
 use crate::services::ai_backend::ChatMessage;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::TabId;
+use crate::state::drawer::DrawerSide;
 use crate::state::translate_state::TranslateMode;
 use crate::theme::ThemeMode;
 use crate::ui::ClickAction;
@@ -16,6 +17,17 @@ pub enum PopupOption {
     Target,
     Tone,
     Alt,
+}
+
+/// Why a clipboard read was requested, so the async result can resume the
+/// original user intent without blocking the Wayland event loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardRequestKind {
+    AutoloadPrimaryTranslate,
+    InjectAiAuth,
+    PopupTranslate,
+    PasteAndTranslate,
+    PasteIntoActiveInput,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +48,8 @@ pub enum AppCommand {
     DrawerOpen,
     DrawerClose,
     DrawerSetFocus(bool),
+    DrawerToggleSide,
+    DrawerSetSide(DrawerSide),
     OpenTab(TabId),
     CycleTab { reverse: bool },
     CheatsheetToggle,
@@ -64,8 +78,12 @@ pub enum SideEffect {
     CloseDrawer,
     SetDrawerFocus(bool),
     SyncDrawerSize,
+    SyncDrawerSide,
     OpenCheatsheet,
     ResetImeInput,
+    /// Marks the drawer as needing a new frame. Invariant: the pure reducer never
+    /// touches `drawer.dirty` directly; it emits this effect instead.
+    Redraw,
     MaybeAutoloadPrimaryTranslate,
     SaveDrawerPersistence,
     SaveUiConfig,
@@ -81,8 +99,12 @@ pub enum SideEffect {
         prompt: String,
         history: Vec<ChatMessage>,
         backend: String,
-        env_agent: bool,
+        model_id: String,
     },
+    SendAiStdin(String),
+    InjectAiAuthFromClipboard,
+    OpenUrl(String),
+    OpenAiAuthTerminal(String),
     KillAiProcess,
     SpawnTranslate {
         gen_id: u64,
@@ -93,7 +115,7 @@ pub enum SideEffect {
     RetranslateOpenPopup,
     CloseTranslatePopup,
     CopyToClipboard(String),
-    AttachClipboardToAi,
+    PickFileForAi,
     PasteClipboardAndTranslate,
     LaunchApp(String),
     SaveAppFrecency,
@@ -104,5 +126,4 @@ pub enum SideEffect {
     OpenMangoConfigEditor,
     TriggerOsdVolume(VolumeAction),
     TriggerOsdToast(String),
-    RestartShell,
 }

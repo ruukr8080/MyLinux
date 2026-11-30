@@ -1,6 +1,6 @@
 use crate::TERM_PRESETS;
 use crate::app::{AppCommand, PopupOption, SideEffect, SystemThemeOp};
-use crate::services::ai_backend::ChatMessage;
+use crate::services::ai_backend::{AiEffort, AiModel, ChatMessage};
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::drawer::SurfaceMode;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
@@ -63,6 +63,20 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::DrawerOpen => effects.push(SideEffect::OpenDrawer(None)),
         AppCommand::DrawerClose => effects.push(SideEffect::CloseDrawer),
         AppCommand::DrawerSetFocus(focused) => effects.push(SideEffect::SetDrawerFocus(focused)),
+        AppCommand::DrawerToggleSide => {
+            state.drawer.side = state.drawer.side.toggle();
+            effects.push(SideEffect::SaveDrawerPersistence);
+            effects.push(SideEffect::SyncDrawerSide);
+            effects.push(SideEffect::Redraw);
+        }
+        AppCommand::DrawerSetSide(side) => {
+            if state.drawer.side != side {
+                state.drawer.side = side;
+                effects.push(SideEffect::SaveDrawerPersistence);
+                effects.push(SideEffect::SyncDrawerSide);
+                effects.push(SideEffect::Redraw);
+            }
+        }
         AppCommand::OpenTab(tab) => {
             if state.drawer.surface_mode != SurfaceMode::Drawer {
                 effects.push(SideEffect::OpenDrawer(Some(tab)));
@@ -76,7 +90,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                     if tab == TabId::Translate {
                         effects.push(SideEffect::MaybeAutoloadPrimaryTranslate);
                     }
-                    state.drawer.dirty = true;
+                    effects.push(SideEffect::Redraw);
                 }
                 if !state.drawer.drawer_focused {
                     effects.push(SideEffect::SetDrawerFocus(true));
@@ -93,7 +107,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 b.sel_anchor = None;
             }
             effects.push(SideEffect::ResetImeInput);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         AppCommand::CheatsheetToggle => {
             if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
@@ -104,11 +118,12 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         }
         AppCommand::ZoomDelta(delta) => {
             state.drawer.font_size = (state.drawer.font_size + delta).clamp(16.0, 32.0);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
             effects.push(SideEffect::SaveDrawerPersistence);
         }
         AppCommand::ZoomReset => {
             effects.push(SideEffect::ResetZoomToSystem);
+            effects.push(SideEffect::Redraw);
         }
         AppCommand::SetWidthPreset(preset) => {
             state.drawer.width_preset = preset.min(2);
@@ -132,7 +147,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             if state.theme.theme.mode != mode {
                 effects.push(SideEffect::ReloadTheme(mode));
                 effects.push(SideEffect::SaveDrawerPersistence);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         AppCommand::ToggleThemeMode => {
@@ -140,7 +155,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             if state.theme.theme.mode != next {
                 effects.push(SideEffect::ReloadTheme(next));
                 effects.push(SideEffect::SaveDrawerPersistence);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         AppCommand::TriggerTranslate(override_mode) => {
@@ -179,7 +194,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                     } else {
                         state.kbd.cheatsheet_scroll = state.kbd.cheatsheet_scroll.saturating_add(1);
                     }
-                    state.drawer.dirty = true;
+                    effects.push(SideEffect::Redraw);
                 } else if state.drawer.surface_mode == SurfaceMode::Drawer {
                     match state.drawer.active_tab {
                         TabId::Ai => {
@@ -188,7 +203,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             } else {
                                 state.ai.scroll = state.ai.scroll.saturating_sub(2);
                             }
-                            state.drawer.dirty = true;
+                            effects.push(SideEffect::Redraw);
                         }
                         TabId::Translate => {
                             if delta < 0 {
@@ -196,20 +211,21 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             } else {
                                 state.translate.scroll = state.translate.scroll.saturating_add(2);
                             }
-                            state.drawer.dirty = true;
+                            effects.push(SideEffect::Redraw);
                         }
                         TabId::Apps => {
                             let step = if state.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
                                 state.apps.last_grid_cols.max(1)
                             } else {
-                                1
+                                2
                             };
+                            state.apps.follow_selected = false;
                             if delta < 0 {
                                 state.apps.scroll = state.apps.scroll.saturating_sub(step);
                             } else {
                                 state.apps.scroll = state.apps.scroll.saturating_add(step);
                             }
-                            state.drawer.dirty = true;
+                            effects.push(SideEffect::Redraw);
                         }
                         TabId::Term => {
                             let step = 48.0 * (state.drawer.scale.max(1) as f32);
@@ -219,7 +235,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                                 state.kbd.term_scroll =
                                     (state.kbd.term_scroll + step).min(state.kbd.term_max_scroll);
                             }
-                            state.drawer.dirty = true;
+                            effects.push(SideEffect::Redraw);
                         }
                     }
                 }
@@ -258,8 +274,20 @@ fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
 
 fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
     if state.ai.generating {
+        let pending_code = state.ai.input.text.trim().to_string();
+        if state.ai.is_waiting_auth_code() && !pending_code.is_empty() {
+            state.ai.input.text.clear();
+            state.ai.input.cursor = 0;
+            state.ai.input.sel_anchor = None;
+            state.ai.input_scroll = 0.0;
+            state.ai.mark_auth_code_sent();
+            effects.push(SideEffect::Redraw);
+            effects.push(SideEffect::ResetImeInput);
+            effects.push(SideEffect::SendAiStdin(pending_code));
+            return;
+        }
         state.ai.cancel_streaming();
-        state.drawer.dirty = true;
+        effects.push(SideEffect::Redraw);
         effects.push(SideEffect::KillAiProcess);
         return;
     }
@@ -268,7 +296,8 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
     if raw_prompt.is_empty() && state.ai.attachments.is_empty() {
         return;
     }
-    state.ai.cmd_palette_open = false;
+    state.ai.close_popups();
+    state.ai.auth_prompt = None;
     let prompt = state.ai.expand_prompt(&raw_prompt);
     state.ai.input.text.clear();
     state.ai.input.cursor = 0;
@@ -286,15 +315,15 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
         content: prompt.clone(),
     });
     state.ai.generating = true;
-    state.drawer.dirty = true;
+    effects.push(SideEffect::Redraw);
 
     effects.push(SideEffect::ResetImeInput);
     effects.push(SideEffect::SpawnAiChat {
         gen_id,
         prompt,
         history,
-        backend: state.ai.cli_backend.clone(),
-        env_agent: state.ai.env_agent,
+        backend: "agy".to_string(),
+        model_id: state.ai.resolved_model_id(),
     });
 }
 
@@ -308,7 +337,7 @@ fn prepare_drawer_translate(
     if clean.is_empty() {
         state.translate.result.clear();
         state.translate.error.clear();
-        state.drawer.dirty = true;
+        effects.push(SideEffect::Redraw);
         return;
     }
 
@@ -330,7 +359,7 @@ fn prepare_drawer_translate(
     state.translate.running = true;
     state.translate.gen_id += 1;
     let gen_id = state.translate.gen_id;
-    state.drawer.dirty = true;
+    effects.push(SideEffect::Redraw);
 
     effects.push(SideEffect::SpawnTranslate {
         gen_id,
@@ -352,6 +381,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     match action {
         ClickAction::SelectTab(idx) => {
             state.drawer.active_tab = TabId::from_index(idx);
+            state.ai.close_popups();
             if state.drawer.active_tab == TabId::Ai {
                 state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
             }
@@ -361,15 +391,20 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 b.sel_anchor = None;
             }
             effects.push(SideEffect::ResetImeInput);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::ToggleTheme => {
             let next = state.theme.theme.mode.toggle();
             effects.push(SideEffect::ReloadTheme(next));
             effects.push(SideEffect::SaveDrawerPersistence);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
-        ClickAction::RestartShell => effects.push(SideEffect::RestartShell),
+        ClickAction::ToggleDrawerSide => {
+            state.drawer.side = state.drawer.side.toggle();
+            effects.push(SideEffect::SaveDrawerPersistence);
+            effects.push(SideEffect::SyncDrawerSide);
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::CycleTag => {
             let next_tag = (state.mango.active_tag % 9) + 1;
             effects.push(SideEffect::MangoSwitchTag(next_tag));
@@ -396,28 +431,49 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 crate::state::apps_state::AppsViewMode::List
             };
             state.apps.scroll = 0;
-            state.drawer.dirty = true;
+            state.apps.follow_selected = true;
+            state.apps.scrollbar_dragging = false;
+            effects.push(SideEffect::Redraw);
         }
-        ClickAction::AiToggleBackend => {
-            state.ai.toggle_backend();
-            state.drawer.dirty = true;
+        ClickAction::AiToggleModelMenu => {
+            state.ai.model_menu_open = !state.ai.model_menu_open;
+            state.ai.effort_menu_open = false;
+            state.ai.cmd_palette_open = false;
+            effects.push(SideEffect::Redraw);
         }
-        ClickAction::AiToggleAgentMode => {
-            state.ai.env_agent = !state.ai.env_agent;
-            state.drawer.dirty = true;
+        ClickAction::AiSelectModel(idx) => {
+            state.ai.model = AiModel::from_index(idx);
+            state.ai.model_menu_open = false;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiToggleEffortMenu => {
+            state.ai.effort_menu_open = !state.ai.effort_menu_open;
+            state.ai.model_menu_open = false;
+            state.ai.cmd_palette_open = false;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiSelectEffort(idx) => {
+            state.ai.effort = AiEffort::from_index(idx);
+            state.ai.effort_menu_open = false;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::AiToggleCmdPalette => {
+            state.ai.model_menu_open = false;
+            state.ai.effort_menu_open = false;
             state.ai.cmd_palette_open = !state.ai.cmd_palette_open;
             state.ai.cmd_palette_selected = 0;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
-        ClickAction::AiAttachClipboard => {
-            effects.push(SideEffect::AttachClipboardToAi);
+        ClickAction::AiAttachFile => {
+            state.ai.close_popups();
+            effects.push(SideEffect::SetDrawerFocus(false));
+            effects.push(SideEffect::PickFileForAi);
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::AiRemoveAttachment(idx) => {
             if idx < state.ai.attachments.len() {
                 state.ai.attachments.remove(idx);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::AiClear => {
@@ -425,7 +481,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.clear_conversation();
             state.drawer.clear_output_selection();
             state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::AiSendOrStop => {
             state.ai.scroll = 0;
@@ -439,7 +495,30 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.cmd_palette_open = false;
             state.ai.cmd_palette_selected = 0;
             effects.push(SideEffect::ResetImeInput);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiAuthOpenUrl => {
+            if let Some(url) = state
+                .ai
+                .auth_prompt
+                .as_ref()
+                .and_then(|p| p.url.clone())
+            {
+                effects.push(SideEffect::SetDrawerFocus(false));
+                effects.push(SideEffect::OpenUrl(url));
+            }
+        }
+        ClickAction::AiAuthInjectClipboard => {
+            effects.push(SideEffect::InjectAiAuthFromClipboard);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiAuthOpenTerminal => {
+            effects.push(SideEffect::SetDrawerFocus(false));
+            effects.push(SideEffect::OpenAiAuthTerminal("agy".to_string()));
+        }
+        ClickAction::AiAuthDismiss => {
+            state.ai.dismiss_auth_prompt();
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::CopyAiMessage(idx) => {
             if let Some(msg) = state.ai.messages.get(idx) {
@@ -465,7 +544,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateCycleTarget => {
@@ -473,7 +552,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateCycleTone => {
@@ -481,7 +560,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateToggleAlt => {
@@ -489,65 +568,65 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateToggleGlossary => {
             state.translate.glossary_open = !state.translate.glossary_open;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupCycleMode => {
             state.translate.cycle_popup_mode();
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupCycleTarget => {
             state.translate.cycle_popup_target();
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupCycleTone => {
             state.translate.cycle_popup_tone();
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupToggleAlt => {
             state.translate.popup_cfg.alt_mode = !state.translate.popup_cfg.alt_mode;
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupToggleGlossary => {
             state.translate.popup_cfg.use_glossary = !state.translate.popup_cfg.use_glossary;
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupFontDec => {
             state.translate.popup_cfg.font_size =
                 (state.translate.popup_cfg.font_size - 2.0).clamp(14.0, 44.0);
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupFontInc => {
             state.translate.popup_cfg.font_size =
                 (state.translate.popup_cfg.font_size + 2.0).clamp(14.0, 44.0);
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupSizeCycle => {
             state.translate.cycle_popup_size();
             effects.push(SideEffect::SavePopupConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateGlossaryAddCurrent => {
             if state.translate.add_glossary_current() {
                 effects.push(SideEffect::SaveGlossary);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateGlossaryRemove(gidx) => {
             if state.translate.remove_glossary(gidx) {
                 effects.push(SideEffect::SaveGlossary);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateRetryDeep => {
@@ -567,7 +646,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.translate.scroll = 0;
             effects.push(SideEffect::KillTranslateProcess);
             effects.push(SideEffect::ResetImeInput);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateSwap => {
             let res = state.translate.result.trim().to_string();
@@ -592,7 +671,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if state.translate.running {
                 state.translate.running = false;
                 state.translate.gen_id += 1;
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
                 effects.push(SideEffect::KillTranslateProcess);
             } else {
                 submit_active_input(state, effects);
@@ -609,12 +688,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 state.translate.input_scroll = 0.0;
                 state.translate.scroll = 0;
                 effects.push(SideEffect::ResetImeInput);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::TranslateHistoryPage(page) => {
             state.translate.set_history_page(page);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateCopy => {
             let trimmed = state.translate.result.trim();
@@ -624,13 +703,13 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::LaunchKitty => {
+            effects.push(SideEffect::SetDrawerFocus(false));
             effects.push(SideEffect::LaunchApp("kitty".to_string()));
-            effects.push(SideEffect::CloseDrawer);
         }
         ClickAction::LaunchTermPreset(idx) => {
             if let Some((_, _, cmd)) = TERM_PRESETS.get(idx) {
+                effects.push(SideEffect::SetDrawerFocus(false));
                 effects.push(SideEffect::LaunchApp((*cmd).to_string()));
-                effects.push(SideEffect::CloseDrawer);
             }
         }
         ClickAction::ClearTermSearch => {
@@ -638,25 +717,26 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.kbd.input.cursor = 0;
             state.kbd.input.sel_anchor = None;
             state.kbd.term_scroll = 0.0;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SelectKbdLayer(idx) => {
             state.kbd.layer = idx;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::RefreshKbdKeymap => {
             effects.push(SideEffect::RefreshKbdAndKeybinds);
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::ToggleKbdHangul => {
             state.kbd.hangul = !state.kbd.hangul;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::OpenKbdKeymapEditor => {
             effects.push(SideEffect::OpenKbdKeymapEditor);
         }
         ClickAction::ToggleMenu => {
             state.drawer.menu_open = !state.drawer.menu_open;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::MenuKeybinds => {
             state.drawer.menu_open = false;
@@ -669,23 +749,23 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if state.drawer.settings_modal_open {
                 effects.push(SideEffect::RefreshSystemColorScheme);
             }
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::MenuInfo => {
             state.drawer.menu_open = false;
             state.drawer.settings_modal_open = false;
             state.drawer.info_modal_open = !state.drawer.info_modal_open;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::CloseInfoModal => {
             state.drawer.info_modal_open = false;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::CloseSettingsModal => {
             state.drawer.settings_modal_open = false;
             state.drawer.settings_word_focused = false;
             state.drawer.settings_word_editing = None;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::ModalCard => {}
         ClickAction::SettingsToggleColorScheme => {
@@ -694,7 +774,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SystemTheme(SystemThemeOp::ToggleColorScheme));
             effects.push(SideEffect::RefreshSystemColorScheme);
             effects.push(SideEffect::ReloadTheme(mode));
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsSyncMatugen => {
             let mode = state.theme.theme.mode;
@@ -703,7 +783,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SystemTheme(SystemThemeOp::SyncMatugen));
             effects.push(SideEffect::SaveDrawerPersistence);
             effects.push(SideEffect::ReloadTheme(mode));
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsAccent(idx) => {
             if let Some(&(hex, _, _, _)) = theme::ACCENT_PRESETS.get(idx) {
@@ -713,17 +793,17 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 effects.push(SideEffect::SystemTheme(SystemThemeOp::SetAccentHex(hex)));
                 effects.push(SideEffect::SaveDrawerPersistence);
                 effects.push(SideEffect::ReloadTheme(mode));
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::SettingsFontDec => {
             state.drawer.font_size = (state.drawer.font_size - 1.0).clamp(16.0, 32.0);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
             effects.push(SideEffect::SaveDrawerPersistence);
         }
         ClickAction::SettingsFontInc => {
             state.drawer.font_size = (state.drawer.font_size + 1.0).clamp(16.0, 32.0);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
             effects.push(SideEffect::SaveDrawerPersistence);
         }
         ClickAction::SettingsCycleIconTheme => {
@@ -731,32 +811,32 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             let cur = state.theme.theme.icon_theme.clone();
             effects.push(SideEffect::SystemTheme(SystemThemeOp::CycleIconTheme(cur)));
             effects.push(SideEffect::ReloadTheme(mode));
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsIconSizeDec => {
             let mode = state.theme.theme.mode;
             let next_sz = state.theme.theme.icon_size - 2.0;
             effects.push(SideEffect::SystemTheme(SystemThemeOp::SetIconSize(next_sz)));
             effects.push(SideEffect::ReloadTheme(mode));
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsIconSizeInc => {
             let mode = state.theme.theme.mode;
             let next_sz = state.theme.theme.icon_size + 2.0;
             effects.push(SideEffect::SystemTheme(SystemThemeOp::SetIconSize(next_sz)));
             effects.push(SideEffect::ReloadTheme(mode));
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsOpenConfig => {
             state.drawer.settings_modal_open = false;
             state.drawer.settings_word_focused = false;
             state.drawer.settings_word_editing = None;
+            effects.push(SideEffect::SetDrawerFocus(false));
             effects.push(SideEffect::OpenMangoConfigEditor);
-            effects.push(SideEffect::CloseDrawer);
         }
         ClickAction::SettingsWordFocusInput => {
             state.drawer.settings_word_focused = true;
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsWordSave => {
             let trimmed = state.drawer.settings_word_input.trim().to_string();
@@ -773,7 +853,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 state.drawer.settings_word_focused = false;
                 state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
                 effects.push(SideEffect::SaveUiConfig);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::SettingsWordEdit(idx) => {
@@ -781,7 +861,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 state.drawer.settings_word_input = existing;
                 state.drawer.settings_word_editing = Some(idx);
                 state.drawer.settings_word_focused = true;
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::SettingsWordDelete(idx) => {
@@ -797,7 +877,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 }
                 state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
                 effects.push(SideEffect::SaveUiConfig);
-                state.drawer.dirty = true;
+                effects.push(SideEffect::Redraw);
             }
         }
         ClickAction::SettingsToggleHeroLoop => {
@@ -805,7 +885,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 !state.theme.ui_config.ai_hero_loop_refresh;
             state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
             effects.push(SideEffect::SaveUiConfig);
-            state.drawer.dirty = true;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::MenuQuit => {
             state.drawer.menu_open = false;
@@ -910,15 +990,20 @@ mod tests {
         assert_eq!(st.ai.messages[0].content, "Explain Wayland");
         assert!(effs.iter().any(|e| matches!(
             e,
-            SideEffect::SpawnAiChat { prompt, backend, .. }
-            if prompt == "Explain Wayland" && backend == "gemini"
+            SideEffect::SpawnAiChat { prompt, backend, model_id, .. }
+            if prompt == "Explain Wayland"
+                && backend == "agy"
+                && model_id == "gemini-4-neon-medium"
         )));
 
         // Calling submit while generating cancels streaming
         st.ai.streaming = "Partial answer".into();
         let cancel_effs = reduce(&mut st, AppCommand::Click(ClickAction::AiSendOrStop));
         assert!(!st.ai.generating);
-        assert_eq!(cancel_effs, vec![SideEffect::KillAiProcess]);
+        assert_eq!(
+            cancel_effs,
+            vec![SideEffect::Redraw, SideEffect::KillAiProcess]
+        );
         assert_eq!(st.ai.messages.len(), 2);
         assert!(st.ai.messages[1].content.contains("[중단됨]"));
     }
@@ -932,7 +1017,7 @@ mod tests {
         st.translate.target_lang = "ko".into();
 
         let g_effs = reduce(&mut st, AppCommand::Click(ClickAction::TranslateGlossaryAddCurrent));
-        assert_eq!(g_effs, vec![SideEffect::SaveGlossary]);
+        assert_eq!(g_effs, vec![SideEffect::SaveGlossary, SideEffect::Redraw]);
         assert_eq!(st.translate.glossary.len(), 1);
 
         let swap_effs = reduce(&mut st, AppCommand::Click(ClickAction::TranslateSwap));
@@ -1005,8 +1090,30 @@ mod tests {
         assert_eq!(st.ai.gen_id, 8);
         assert!(!st.ai.push_chunk(7, "stale chunk"));
 
-        let att_effs = reduce(&mut st, AppCommand::Click(ClickAction::AiAttachClipboard));
-        assert_eq!(att_effs, vec![SideEffect::AttachClipboardToAi]);
+        let att_effs = reduce(&mut st, AppCommand::Click(ClickAction::AiAttachFile));
+        assert_eq!(
+            att_effs,
+            vec![
+                SideEffect::SetDrawerFocus(false),
+                SideEffect::PickFileForAi,
+                SideEffect::Redraw,
+            ]
+        );
+
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleModelMenu));
+        assert!(st.ai.model_menu_open);
+        assert!(!st.ai.effort_menu_open);
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(5)));
+        assert_eq!(st.ai.model, AiModel::Opus55);
+        assert!(!st.ai.model_menu_open);
+
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleEffortMenu));
+        assert!(st.ai.effort_menu_open);
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectEffort(3)));
+        assert_eq!(st.ai.effort, AiEffort::XHigh);
+        assert!(!st.ai.effort_menu_open);
+        // Opus 5.5 does not support xhigh -> falls back to high
+        assert_eq!(st.ai.resolved_model_id(), "claude-opus-5-5-high");
     }
 
     #[test]
@@ -1063,7 +1170,6 @@ mod tests {
             name: "Firefox".into(),
             exec: "firefox".into(),
             exec_bin: "firefox".into(),
-            search_key: "firefox".into(),
             ..Default::default()
         });
 
@@ -1077,5 +1183,63 @@ mod tests {
             ]
         );
         assert_eq!(st.apps.frecency.get("Firefox").map(|f| f.count), Some(1));
+    }
+
+    #[test]
+    fn ai_auth_waiting_submits_code_to_stdin_instead_of_canceling() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.cli_backend = "agy".into();
+        st.ai.gen_id = 3;
+        st.ai.generating = true;
+        assert!(st.ai.push_stderr(
+            3,
+            "Visit https://accounts.google.com/o/oauth2/auth and enter authorization code:"
+        ));
+
+        // Submitting non-empty input injects code into stdin and does NOT cancel or leak into chat messages
+        st.ai.input.text = "  4/0A-secret-code  ".into();
+        st.ai.input.cursor = st.ai.input.text.len();
+        let effs = reduce(&mut st, AppCommand::SubmitActiveInput);
+        assert!(st.ai.generating);
+        assert!(st.ai.messages.is_empty());
+        assert!(st.ai.input.text.is_empty());
+        assert_eq!(
+            effs,
+            vec![
+                SideEffect::Redraw,
+                SideEffect::ResetImeInput,
+                SideEffect::SendAiStdin("4/0A-secret-code".into()),
+            ]
+        );
+        assert_eq!(
+            st.ai.auth_prompt.as_ref().map(|p| p.status),
+            Some(crate::state::ai_state::AuthPromptStatus::CodeSent)
+        );
+
+        // Auth card button clicks emit expected side effects
+        assert_eq!(
+            reduce(&mut st, AppCommand::Click(ClickAction::AiAuthOpenUrl)),
+            vec![
+                SideEffect::SetDrawerFocus(false),
+                SideEffect::OpenUrl("https://accounts.google.com/o/oauth2/auth".into()),
+            ]
+        );
+        assert_eq!(
+            reduce(&mut st, AppCommand::Click(ClickAction::AiAuthInjectClipboard)),
+            vec![SideEffect::InjectAiAuthFromClipboard, SideEffect::Redraw]
+        );
+        assert_eq!(
+            reduce(&mut st, AppCommand::Click(ClickAction::AiAuthOpenTerminal)),
+            vec![
+                SideEffect::SetDrawerFocus(false),
+                SideEffect::OpenAiAuthTerminal("agy".into()),
+            ]
+        );
+        assert_eq!(
+            reduce(&mut st, AppCommand::Click(ClickAction::AiAuthDismiss)),
+            vec![SideEffect::Redraw]
+        );
+        assert!(st.ai.auth_prompt.is_none());
     }
 }

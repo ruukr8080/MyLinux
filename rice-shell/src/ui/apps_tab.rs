@@ -150,11 +150,11 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         .max(46.0 * s);
     let row_gap = 0.0;
 
-    // Grid 모드 메트릭
+    // Grid 모드 메트릭 (스크롤바 전용 거터 고려)
+    let sb_gutter = 12.0 * s;
     let grid_gap = 8.0 * s;
-    let grid_cols = ((avail_w / (118.0 * s)).floor() as usize).clamp(3, 6);
+    let grid_cols = (((avail_w - sb_gutter) / (118.0 * s)).floor() as usize).clamp(3, 6);
     domain.apps.last_grid_cols = grid_cols;
-    let tile_w = (avail_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
     let grid_icon_px = (34.0 * s * ui.min(1.25)).clamp(26.0 * s, 44.0 * s);
     let tile_h = (grid_icon_px + 42.0 * s * ui).clamp(78.0 * s, 118.0 * s);
     let grid_vis_rows = ((list_h / (tile_h + grid_gap)).floor() as usize).max(1);
@@ -168,34 +168,43 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     let max_list_rows = ((list_h / (row_h + row_gap)).floor() as usize).max(1);
     let vis_capacity = if is_grid { grid_page_cap } else { max_list_rows };
 
-    let (total_filtered, sel_idx, scroll_idx, filtered) = {
+    let (total_filtered, sel_idx, scroll_idx, max_scroll_idx, filtered) = {
         let all_filtered = domain.apps.filtered(ime_preedit);
         let total = all_filtered.len();
-        let (sel, scr) = if total == 0 {
-            (0, 0)
+        let (sel, scr, max_scr) = if total == 0 {
+            (0, 0, 0)
         } else {
             let sel = domain.apps.selected.min(total - 1);
             let mut scr = domain.apps.scroll;
+            let follow = domain.apps.follow_selected;
             if is_grid {
-                // 행 단위 정렬 스크롤
-                scr = (scr / grid_cols) * grid_cols;
-                if sel < scr {
-                    scr = (sel / grid_cols) * grid_cols;
-                } else if sel >= scr + grid_page_cap {
-                    let sel_row = sel / grid_cols;
-                    scr = sel_row.saturating_sub(grid_vis_rows - 1) * grid_cols;
+                // 행 단위 정렬 스크롤 (마지막 부분 행까지 끝까지 도달 가능)
+                let total_rows = total.div_ceil(grid_cols);
+                let max_scr = total_rows.saturating_sub(grid_vis_rows) * grid_cols;
+                scr = ((scr / grid_cols) * grid_cols).min(max_scr);
+                if follow {
+                    if sel < scr {
+                        scr = (sel / grid_cols) * grid_cols;
+                    } else if sel >= scr + grid_page_cap {
+                        let sel_row = sel / grid_cols;
+                        scr = sel_row.saturating_sub(grid_vis_rows - 1) * grid_cols;
+                    }
+                    scr = scr.min(max_scr);
                 }
-                let max_scr = total.saturating_sub(grid_page_cap);
-                scr = scr.min(max_scr);
+                (sel, scr, max_scr)
             } else {
-                if sel < scr {
-                    scr = sel;
-                } else if sel >= scr + max_list_rows {
-                    scr = sel + 1 - max_list_rows;
+                let max_scr = total.saturating_sub(max_list_rows);
+                scr = scr.min(max_scr);
+                if follow {
+                    if sel < scr {
+                        scr = sel;
+                    } else if sel >= scr + max_list_rows {
+                        scr = sel + 1 - max_list_rows;
+                    }
+                    scr = scr.min(max_scr);
                 }
-                scr = scr.min(total.saturating_sub(max_list_rows));
+                (sel, scr, max_scr)
             }
-            (sel, scr)
         };
         let items: Vec<(usize, AppEntry)> = all_filtered
             .into_iter()
@@ -203,16 +212,42 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             .take(vis_capacity)
             .map(|(orig_idx, a)| (orig_idx, a.clone()))
             .collect();
-        (total, sel, scr, items)
+        (total, sel, scr, max_scr, items)
     };
     domain.apps.selected = sel_idx;
     domain.apps.scroll = scroll_idx;
+    let has_scrollbar = max_scroll_idx > 0;
+    let content_w = if has_scrollbar {
+        (avail_w - sb_gutter).max(120.0 * s)
+    } else {
+        avail_w
+    };
+    let tile_w = (content_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
+    if has_scrollbar {
+        domain.apps.scrollbar_rect = Some([body_x + content_w, list_y, sb_gutter + 4.0 * s, list_h]);
+        domain.apps.scrollbar_max_scroll = max_scroll_idx;
+        domain.apps.scrollbar_step = if is_grid { grid_cols } else { 1 };
+    } else {
+        domain.apps.scrollbar_rect = None;
+        domain.apps.scrollbar_max_scroll = 0;
+        domain.apps.scrollbar_step = 1;
+        domain.apps.scrollbar_dragging = false;
+        domain.apps.scrollbar_hovered = false;
+    }
 
     let query_is_empty = domain.apps.input.text.is_empty() && ime_preedit.is_empty();
+    let search_icon_sz = (14.5 * s * ui).clamp(13.0 * s, search_h * 0.50);
+    icons.push(IconItem::lucide(
+        "search",
+        domain.theme.theme.text_secondary,
+        body_x + 10.0 * s,
+        body_y + (search_h - search_icon_sz) * 0.5,
+        search_icon_sz,
+    ));
     let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
     let count_w = 36.0 * s;
-    let search_text_left = body_x + (12.0 * s);
-    let search_text_w = (search_w - count_w - 20.0 * s).max(60.0 * s);
+    let search_text_left = body_x + 10.0 * s + search_icon_sz + 8.0 * s;
+    let search_text_w = (search_w - count_w - (search_text_left - body_x) - 8.0 * s).max(60.0 * s);
     domain.drawer.active_input_box = Some((
         search_text_left,
         search_text_top,
@@ -314,19 +349,6 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         clip_y: None,
     });
 
-    if total_filtered > vis_capacity {
-        let mut list_scroll_ui = UiFrame::new(s, &domain.theme.theme, None);
-        list_scroll_ui.scroll_indicator(
-            body_x + avail_w,
-            list_y,
-            list_h,
-            total_filtered,
-            vis_capacity,
-            domain.apps.scroll,
-        );
-        capsules.extend(list_scroll_ui.capsules);
-    }
-
     if filtered.is_empty() {
         let e_title_fs = (14.0 * s * ui).clamp(12.0 * s, 22.0 * s);
         let e_sub_fs = (11.5 * s * ui).clamp(10.0 * s, 18.0 * s);
@@ -415,12 +437,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             let ic_x = tx + (tile_w - grid_icon_px) * 0.5;
             let ic_y = ty + 14.0 * s;
             if let Some(path) = icon_path {
-                icons.push(IconItem {
-                    path,
-                    left: ic_x,
-                    top: ic_y,
-                    size: grid_icon_px,
-                });
+                icons.push(IconItem::from_file(path, ic_x, ic_y, grid_icon_px));
             } else {
                 ui_frame.surface(
                     ic_x,
@@ -497,70 +514,75 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         };
         let icon_slot_left = body_x + (12.0 * s);
         let text_left = icon_slot_left + icon_px + (10.0 * s);
-        let text_w = (avail_w - ((12.0 * s) + icon_px + (24.0 * s))).max(60.0 * s);
+        let text_w = (content_w - ((12.0 * s) + icon_px + (24.0 * s))).max(60.0 * s);
 
-        let max_vis_f = (filtered.len().saturating_sub(1)) as f32;
-        let sel_vis = domain.drawer.anim_app_sel_vis.clamp(0.0, max_vis_f);
-        let sel_ry = list_y + sel_vis * (row_h + row_gap);
-        ui_frame.surface(
-            body_x,
-            sel_ry + 1.0 * s,
-            avail_w,
-            row_h - 2.0 * s,
-            8.0 * s,
-            1.0 * s,
-            domain.theme.theme.bg_surface_high,
-            domain.theme.theme.hairline_border,
-            0.25,
-            0.0,
-        );
-        let bar_h = (row_h * 0.46).max(16.0 * s);
-        ui_frame.surface(
-            body_x + 3.0 * s,
-            sel_ry + (row_h - bar_h) * 0.5,
-            3.0 * s,
-            bar_h,
-            1.5 * s,
-            0.0,
-            [
-                domain.theme.theme.accent[0],
-                domain.theme.theme.accent[1],
-                domain.theme.theme.accent[2],
-                0.95,
-            ],
-            [0.0; 4],
-            0.0,
-            0.0,
-        );
-        let hint_w = 24.0 * s;
-        let hint_h = 20.0 * s;
-        let hint_x = body_x + avail_w - hint_w - 10.0 * s;
-        let hint_y = sel_ry + (row_h - hint_h) * 0.5;
-        ui_frame.surface(
-            hint_x,
-            hint_y,
-            hint_w,
-            hint_h,
-            6.0 * s,
-            1.0 * s,
-            domain.theme.theme.bg_elevated,
-            domain.theme.theme.hairline_border,
-            0.0,
-            0.0,
-        );
-        texts.push(TextItem {
-            spans: Vec::new(),
-            text: "↵".to_string(),
-            left: hint_x,
-            top: hint_y + (hint_h - 11.0 * s * 1.25) * 0.5,
-            width: hint_w,
-            height: hint_h,
-            font_size: 11.0 * s,
-            color: domain.theme.theme.text_accent,
-            bold: true,
-            align: TextAlign::Center,
-            clip_y: None,
-        });
+        let sel_in_view = domain.apps.selected >= domain.apps.scroll
+            && domain.apps.selected < domain.apps.scroll + filtered.len();
+        let hint_w = (24.0 * s * ui).clamp(22.0 * s, 32.0 * s);
+        let hint_h = (20.0 * s * ui).clamp(18.0 * s, 26.0 * s);
+        let hint_fs = (11.5 * s * ui).clamp(10.5 * s, 15.0 * s);
+        if sel_in_view {
+            let max_vis_f = (filtered.len().saturating_sub(1)) as f32;
+            let sel_vis = domain.drawer.anim_app_sel_vis.clamp(0.0, max_vis_f);
+            let sel_ry = list_y + sel_vis * (row_h + row_gap);
+            ui_frame.surface(
+                body_x,
+                sel_ry + 1.0 * s,
+                content_w,
+                row_h - 2.0 * s,
+                8.0 * s,
+                1.0 * s,
+                domain.theme.theme.bg_surface_high,
+                domain.theme.theme.hairline_border,
+                0.25,
+                0.0,
+            );
+            let bar_h = (row_h * 0.46).max(16.0 * s);
+            ui_frame.surface(
+                body_x + 3.0 * s,
+                sel_ry + (row_h - bar_h) * 0.5,
+                3.0 * s,
+                bar_h,
+                1.5 * s,
+                0.0,
+                [
+                    domain.theme.theme.accent[0],
+                    domain.theme.theme.accent[1],
+                    domain.theme.theme.accent[2],
+                    0.95,
+                ],
+                [0.0; 4],
+                0.0,
+                0.0,
+            );
+            let hint_x = body_x + content_w - hint_w - 10.0 * s;
+            let hint_y = sel_ry + (row_h - hint_h) * 0.5;
+            ui_frame.surface(
+                hint_x,
+                hint_y,
+                hint_w,
+                hint_h,
+                6.0 * s,
+                1.0 * s,
+                domain.theme.theme.bg_elevated,
+                domain.theme.theme.hairline_border,
+                0.0,
+                0.0,
+            );
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: "↵".to_string(),
+                left: hint_x,
+                top: hint_y + (hint_h - hint_fs * 1.22) * 0.5,
+                width: hint_w,
+                height: hint_h,
+                font_size: hint_fs,
+                color: domain.theme.theme.text_accent,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+        }
 
         for (vis_idx, (orig_idx, app)) in filtered.into_iter().enumerate() {
             let ry = list_y + (vis_idx as f32) * (row_h + row_gap);
@@ -572,7 +594,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 ui_frame.surface(
                     body_x,
                     ry + 1.0 * s,
-                    avail_w,
+                    content_w,
                     row_h - 2.0 * s,
                     8.0 * s,
                     0.0,
@@ -585,7 +607,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 ui_frame.surface(
                     body_x + (8.0 * s),
                     ry + row_h - 1.0 * s,
-                    avail_w - (16.0 * s),
+                    (content_w - (16.0 * s)).max(20.0 * s),
                     1.0 * s,
                     0.0,
                     0.0,
@@ -608,12 +630,12 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                     .clone()
             };
             if let Some(path) = icon_path {
-                icons.push(IconItem {
+                icons.push(IconItem::from_file(
                     path,
-                    left: icon_slot_left,
-                    top: ry + (row_h - icon_px) * 0.5,
-                    size: icon_px,
-                });
+                    icon_slot_left,
+                    ry + (row_h - icon_px) * 0.5,
+                    icon_px,
+                ));
             } else {
                 let badge_y = ry + (row_h - icon_px) * 0.5;
                 ui_frame.surface(
@@ -651,7 +673,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 });
             }
             let row_text_w = if is_sel {
-                (text_w - 36.0 * s).max(60.0 * s)
+                (text_w - hint_w - 14.0 * s).max(60.0 * s)
             } else {
                 text_w
             };
@@ -691,7 +713,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             hitboxes.push(HitBox {
                 x: body_x / s,
                 y: ry / s,
-                w: avail_w / s,
+                w: content_w / s,
                 h: row_h / s,
                 action,
             });
@@ -700,4 +722,91 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     capsules.extend(ui_frame.capsules.drain(..));
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
+
+    // 전용 우측 거터 위 최상단 Z-order 스크롤바 (List/Grid 공용, 호버·드래그 확장 피드백)
+    if has_scrollbar && list_h >= 24.0 * s {
+        let active_sb = domain.apps.scrollbar_hovered || domain.apps.scrollbar_dragging;
+        let bar_w = if active_sb {
+            (6.0 * s).max(5.0)
+        } else {
+            (4.0 * s).max(3.0)
+        };
+        let track_x = body_x + avail_w - bar_w - 1.0 * s;
+        let track_y = list_y + 2.0 * s;
+        let track_h = (list_h - 4.0 * s).max(20.0 * s);
+
+        let (total_units, vis_units, offset_units, max_units) = if is_grid {
+            let total_rows = total_filtered.div_ceil(grid_cols);
+            let max_rows = total_rows.saturating_sub(grid_vis_rows).max(1);
+            (total_rows, grid_vis_rows, domain.apps.scroll / grid_cols, max_rows)
+        } else {
+            (
+                total_filtered,
+                max_list_rows,
+                domain.apps.scroll,
+                max_scroll_idx.max(1),
+            )
+        };
+        let ratio = (vis_units as f32 / total_units.max(1) as f32).clamp(0.08, 1.0);
+        let thumb_h = (track_h * ratio).clamp(28.0 * s, track_h);
+        let progress = (offset_units.min(max_units) as f32) / (max_units as f32);
+        let thumb_y = track_y + (track_h - thumb_h) * progress;
+
+        let track_col = if is_light {
+            [0.0, 0.0, 0.0, if active_sb { 0.10 } else { 0.05 }]
+        } else {
+            [1.0, 1.0, 1.0, if active_sb { 0.11 } else { 0.06 }]
+        };
+        let thumb_col = if domain.apps.scrollbar_dragging {
+            [
+                domain.theme.theme.accent[0],
+                domain.theme.theme.accent[1],
+                domain.theme.theme.accent[2],
+                0.92,
+            ]
+        } else if domain.apps.scrollbar_hovered {
+            [
+                domain.theme.theme.accent[0],
+                domain.theme.theme.accent[1],
+                domain.theme.theme.accent[2],
+                0.70,
+            ]
+        } else if is_light {
+            [0.12, 0.12, 0.14, 0.28]
+        } else {
+            [
+                domain.theme.theme.accent[0],
+                domain.theme.theme.accent[1],
+                domain.theme.theme.accent[2],
+                0.38,
+            ]
+        };
+
+        let mut sb_ui = UiFrame::new(s, &domain.theme.theme, None);
+        sb_ui.surface(
+            track_x,
+            track_y,
+            bar_w,
+            track_h,
+            bar_w * 0.5,
+            0.0,
+            track_col,
+            [0.0; 4],
+            0.0,
+            0.0,
+        );
+        sb_ui.surface(
+            track_x,
+            thumb_y,
+            bar_w,
+            thumb_h,
+            bar_w * 0.5,
+            0.0,
+            thumb_col,
+            [0.0; 4],
+            0.0,
+            0.0,
+        );
+        capsules.extend(sb_ui.capsules);
+    }
 }

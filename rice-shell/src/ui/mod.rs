@@ -2,8 +2,10 @@ pub mod ai_tab;
 pub mod apps_tab;
 pub mod cheatsheet;
 pub mod layout;
+pub mod lucide;
 pub mod markdown;
 pub mod modals;
+pub mod popover;
 pub mod tabs;
 pub mod term;
 pub mod translate_tab;
@@ -11,7 +13,7 @@ pub mod translate_tab;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use crate::renderer::{CapsuleInstance, TextAlign, TextItem, TextSpan};
+use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
 use crate::theme::Theme;
 
 /// Abstraction over GPU/font text measurement so UI layout can be built and tested
@@ -117,9 +119,12 @@ impl Default for UiColors {
     }
 }
 
+pub const UI_CONFIG_SCHEMA: u32 = 1;
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct UiConfig {
+    pub schema_version: u32,
     pub inner_pad: f32,
     pub header_h: f32,
     pub title_font_size: f32,
@@ -140,6 +145,9 @@ pub struct UiConfig {
     pub send_radius: f32,
     pub output_font_size: f32,
     pub output_padding: f32,
+    pub feed_max_width: f32,
+    pub feed_align: f32,
+    pub user_bubble_ratio: f32,
     pub output_radius: f32,
     pub chat_margin_y: f32,
     pub drawer_bg_alpha: f32,
@@ -154,6 +162,7 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
+            schema_version: UI_CONFIG_SCHEMA,
             inner_pad: 14.0,
             header_h: 30.0,
             title_font_size: 16.0,
@@ -174,6 +183,9 @@ impl Default for UiConfig {
             send_radius: 14.0,
             output_font_size: 12.0,
             output_padding: 14.0,
+            feed_max_width: 860.0,
+            feed_align: 0.99,
+            user_bubble_ratio: 0.78,
             output_radius: 14.0,
             chat_margin_y: 10.0,
             drawer_bg_alpha: 0.68,
@@ -193,17 +205,60 @@ pub fn ui_config_path() -> PathBuf {
 
 pub fn save_ui_config(cfg: &UiConfig) -> Option<SystemTime> {
     let path = ui_config_path();
+    // Never downgrade a file written by a newer build: we only loaded defaults
+    // because its schema was too new, so saving would destroy the user's data.
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(existing) = serde_json::from_str::<UiConfig>(&raw)
+        && existing.schema_version > UI_CONFIG_SCHEMA
+    {
+        eprintln!(
+            "refusing to overwrite {} (schema v{} > supported v{})",
+            path.display(),
+            existing.schema_version,
+            UI_CONFIG_SCHEMA
+        );
+        return std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    }
     crate::paths::atomic_write_json(&path, cfg);
     std::fs::metadata(&path).and_then(|m| m.modified()).ok()
 }
 
 pub fn load_ui_config() -> (UiConfig, Option<SystemTime>) {
+    use std::sync::OnceLock;
+
     let path = ui_config_path();
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let cfg = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<UiConfig>(&raw).ok())
-        .unwrap_or_default();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(_) => return (UiConfig::default(), mtime),
+    };
+    let cfg = match serde_json::from_str::<UiConfig>(&raw) {
+        Ok(cfg) if cfg.schema_version <= UI_CONFIG_SCHEMA => cfg,
+        Ok(cfg) => {
+            // Warn once instead of silently resetting on every hot-reload poll.
+            static WARNED: OnceLock<()> = OnceLock::new();
+            WARNED.get_or_init(|| {
+                eprintln!(
+                    "{} has schema v{} (supported v{}); using defaults until it is migrated",
+                    path.display(),
+                    cfg.schema_version,
+                    UI_CONFIG_SCHEMA
+                );
+            });
+            UiConfig::default()
+        }
+        Err(e) => {
+            static WARNED: OnceLock<()> = OnceLock::new();
+            WARNED.get_or_init(|| {
+                eprintln!(
+                    "{} is invalid JSON ({}); using defaults until it is repaired",
+                    path.display(),
+                    e
+                );
+            });
+            UiConfig::default()
+        }
+    };
     (cfg, mtime)
 }
 
@@ -211,7 +266,7 @@ pub fn load_ui_config() -> (UiConfig, Option<SystemTime>) {
 pub enum ClickAction {
     SelectTab(usize),
     ToggleTheme,
-    RestartShell,
+    ToggleDrawerSide,
     CycleTag,
     CycleLayout,
     CloseDrawer,
@@ -239,14 +294,20 @@ pub enum ClickAction {
     SettingsToggleHeroLoop,
     LaunchApp(usize),
     AppsSetViewMode(bool),
-    AiToggleBackend,
-    AiToggleAgentMode,
+    AiToggleModelMenu,
+    AiSelectModel(usize),
+    AiToggleEffortMenu,
+    AiSelectEffort(usize),
     AiToggleCmdPalette,
-    AiAttachClipboard,
+    AiAttachFile,
     AiRemoveAttachment(usize),
     AiClear,
     AiSendOrStop,
     AiQuickPrompt(usize),
+    AiAuthOpenUrl,
+    AiAuthInjectClipboard,
+    AiAuthOpenTerminal,
+    AiAuthDismiss,
     CopyAiMessage(usize),
     CopyCodeBlock(usize, usize),
     TranslateToggleMode,
@@ -305,6 +366,7 @@ pub struct UiFrame<'a> {
     pub radius_lg: f32,
     pub border_w: f32,
     pub capsules: Vec<CapsuleInstance>,
+    pub icons: Vec<IconItem>,
     pub texts: Vec<TextItem>,
     pub hitboxes: Vec<HitBox>,
 }
@@ -322,9 +384,22 @@ impl<'a> UiFrame<'a> {
             radius_lg: 12.0 * s,
             border_w: 1.0 * s,
             capsules: Vec::new(),
+            icons: Vec::new(),
             texts: Vec::new(),
             hitboxes: Vec::new(),
         }
+    }
+
+    /// Draws a tinted Lucide SVG icon at physical pixel coordinates.
+    pub fn lucide_icon(
+        &mut self,
+        name: &'static str,
+        color: glyphon::Color,
+        left: f32,
+        top: f32,
+        size: f32,
+    ) {
+        self.icons.push(IconItem::lucide(name, color, left, top, size));
     }
 
     pub fn with_hover_t(mut self, hover_t: f32) -> Self {
@@ -593,26 +668,20 @@ impl<'a> UiFrame<'a> {
                 0.0,
                 0.0,
             );
-            let check_fs = (ring_sz * 0.56).clamp(9.0 * s, size * 0.65);
+            let check_sz = (ring_sz * 0.62).clamp(10.0 * s, size * 0.72);
             let [r, g, b, a] = self.theme.text_success.as_rgba();
             let col = glyphon::Color::rgba(r, g, b, ((a as f32) * p).round() as u8);
-            self.texts.push(TextItem {
-                spans: Vec::new(),
-                text: "✓".to_string(),
-                left: rx,
-                top: ry + (ring_sz - check_fs * 1.22) * 0.5,
-                width: ring_sz,
-                height: ring_sz,
-                font_size: check_fs,
-                color: col,
-                bold: true,
-                align: TextAlign::Center,
-                clip_y: None,
-            });
+            self.lucide_icon(
+                "check",
+                col,
+                rx + (ring_sz - check_sz) * 0.5,
+                ry + (ring_sz - check_sz) * 0.5,
+                check_sz,
+            );
         } else {
             // 기본 복사 아이콘 (축소·페이드아웃되며 체크로 전환)
             let p = 1.0 - (t / 0.45).clamp(0.0, 1.0);
-            let icon_fs = (size * 0.56 * (0.78 + 0.22 * p)).clamp(9.0 * s, size * 0.68);
+            let icon_sz = (size * 0.58 * (0.78 + 0.22 * p)).clamp(10.0 * s, size * 0.72);
             let base = if hov_f > 0.25 {
                 self.theme.text_primary
             } else {
@@ -620,19 +689,13 @@ impl<'a> UiFrame<'a> {
             };
             let [r, g, b, a] = base.as_rgba();
             let col = glyphon::Color::rgba(r, g, b, ((a as f32) * p).round() as u8);
-            self.texts.push(TextItem {
-                spans: Vec::new(),
-                text: "󰆏".to_string(),
-                left: x,
-                top: y + (size - icon_fs * 1.25) * 0.5,
-                width: size,
-                height: size,
-                font_size: icon_fs,
-                color: col,
-                bold: false,
-                align: TextAlign::Center,
-                clip_y: None,
-            });
+            self.lucide_icon(
+                "copy",
+                col,
+                x + (size - icon_sz) * 0.5,
+                y + (size - icon_sz) * 0.5,
+                icon_sz,
+            );
         }
         self.hitbox_px(x, y, size, size, action);
     }

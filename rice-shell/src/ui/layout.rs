@@ -8,6 +8,9 @@ pub(crate) struct DrawerScene {
     pub capsules: Vec<CapsuleInstance>,
     pub icons: Vec<IconItem>,
     pub texts: Vec<TextItem>,
+    pub overlay_capsules: Vec<CapsuleInstance>,
+    pub overlay_icons: Vec<IconItem>,
+    pub overlay_texts: Vec<TextItem>,
     pub hitboxes: Vec<HitBox>,
     pub desired_ime_rect: Option<[f32; 4]>,
 }
@@ -33,6 +36,9 @@ pub(crate) fn build_drawer_scene(
     let mut capsules = Vec::new();
     let mut icons: Vec<IconItem> = Vec::new();
     let mut texts = Vec::new();
+    let mut overlay_capsules = Vec::new();
+    let mut overlay_icons: Vec<IconItem> = Vec::new();
+    let mut overlay_texts = Vec::new();
     let mut hitboxes = Vec::new();
 
     // 1. 메인 Liquid Glass 드로어 배경 패널
@@ -55,16 +61,20 @@ pub(crate) fn build_drawer_scene(
         border_color: domain.theme.theme.hairline_border,
         accent_color: domain.theme.theme.accent,
     });
-    // 드로어 좌측 유리 림 하이라이트 (인접 창과의 미세한 깊이 분리)
-    let left_rim_col = if domain.theme.theme.is_light > 0.5 {
+    // 드로어 안쪽 유리 림 하이라이트 (인접 창과의 미세한 깊이 분리)
+    let rim_col = if domain.theme.theme.is_light > 0.5 {
         [0.0, 0.0, 0.0, 0.10]
     } else {
         [1.0, 1.0, 1.0, 0.14]
     };
+    let rim_x = match domain.drawer.side {
+        crate::state::drawer::DrawerSide::Right => panel_x,
+        crate::state::drawer::DrawerSide::Left => panel_x + panel_w - 1.0 * s,
+    };
     capsules.push(CapsuleInstance {
-        rect: [panel_x, panel_y, 1.0 * s, panel_h],
+        rect: [rim_x, panel_y, 1.0 * s, panel_h],
         params: [0.0, 0.0, 0.0, 0.0],
-        bg_color: left_rim_col,
+        bg_color: rim_col,
         border_color: [0.0, 0.0, 0.0, 0.0],
         accent_color: domain.theme.theme.accent,
     });
@@ -84,10 +94,10 @@ pub(crate) fn build_drawer_scene(
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    // 좌측 상단 햄버거 메뉴 버튼
+    // 좌측 상단 햄버거 메뉴 버튼 (Lucide menu.svg)
     let menu_btn_w = header_h;
     let menu_btn_x = panel_x + inner_pad;
-    let menu_fs = header_h * 0.46;
+    let menu_icon_sz = (header_h * 0.52).clamp(14.0 * s, 22.0 * s);
     let menu_hover_f = ui_frame.hover_factor(ClickAction::ToggleMenu, domain.drawer.menu_open);
     let menu_bg = if domain.drawer.menu_open {
         domain.theme.theme.bg_surface_high
@@ -106,19 +116,13 @@ pub(crate) fn build_drawer_scene(
         if domain.drawer.menu_open { 0.35 } else { 0.0 },
         menu_hover_f,
     );
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: "☰".to_string(),
-        left: menu_btn_x,
-        top: header_y + (header_h - menu_fs * 1.15) * 0.5,
-        width: menu_btn_w,
-        height: header_h,
-        font_size: menu_fs,
-        color: domain.theme.theme.text_primary,
-        bold: true,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
+    ui_frame.lucide_icon(
+        "menu",
+        domain.theme.theme.text_primary,
+        menu_btn_x + (menu_btn_w - menu_icon_sz) * 0.5,
+        header_y + (header_h - menu_icon_sz) * 0.5,
+        menu_icon_sz,
+    );
     ui_frame.hitbox_px(
         menu_btn_x,
         header_y,
@@ -127,23 +131,45 @@ pub(crate) fn build_drawer_scene(
         ClickAction::ToggleMenu,
     );
 
-    // 우측 상단 셸 리로드 아이콘 버튼 (상태 칩과 시각적으로 분리)
-    let refresh_w = header_h;
-    let focus_x = panel_x + panel_w - inner_pad - refresh_w;
-    ui_frame.button_styled(
-        ButtonStyle::Ghost,
+    // 우측 상단 드로어 좌/우 위치 전환 아이콘 버튼 (Lucide panel-left / panel-right)
+    let side_btn_w = header_h;
+    let focus_x = panel_x + panel_w - inner_pad - side_btn_w;
+    let side_icon = match domain.drawer.side {
+        crate::state::drawer::DrawerSide::Right => "panel-left",
+        crate::state::drawer::DrawerSide::Left => "panel-right",
+    };
+    let side_hov = ui_frame.hover_factor(ClickAction::ToggleDrawerSide, false);
+    let side_fg = if domain.drawer.hovered_action == Some(ClickAction::ToggleDrawerSide) {
+        domain.theme.theme.text_primary
+    } else {
+        domain.theme.theme.text_secondary
+    };
+    ui_frame.surface(
         focus_x,
         header_y,
-        refresh_w,
+        side_btn_w,
         header_h,
         ui_frame.radius_sm,
-        "↻",
-        header_h * 0.48,
-        domain.theme.theme.text_secondary,
-        false,
-        false,
-        false,
-        ClickAction::RestartShell,
+        0.0,
+        [0.0, 0.0, 0.0, 0.0],
+        domain.theme.theme.hairline_border,
+        0.0,
+        side_hov,
+    );
+    let side_icon_sz = (header_h * 0.50).clamp(14.0 * s, 21.0 * s);
+    ui_frame.lucide_icon(
+        side_icon,
+        side_fg,
+        focus_x + (side_btn_w - side_icon_sz) * 0.5,
+        header_y + (header_h - side_icon_sz) * 0.5,
+        side_icon_sz,
+    );
+    ui_frame.hitbox_px(
+        focus_x,
+        header_y,
+        side_btn_w,
+        header_h,
+        ClickAction::ToggleDrawerSide,
     );
 
     // 상태 칩과 시스템 액션 사이 세로 구분선
@@ -206,6 +232,7 @@ pub(crate) fn build_drawer_scene(
     );
 
     capsules.extend(ui_frame.capsules.drain(..));
+    icons.extend(ui_frame.icons.drain(..));
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
 
@@ -329,6 +356,7 @@ pub(crate) fn build_drawer_scene(
         ui_frame.hitbox_px(tx, tabs_y, tab_w, tabs_h, action);
     }
     capsules.extend(ui_frame.capsules.drain(..));
+    icons.extend(ui_frame.icons.drain(..));
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
 
@@ -363,6 +391,8 @@ pub(crate) fn build_drawer_scene(
         TabDrawCtx {
             s,
             ui,
+            panel_w,
+            panel_h,
             avail_w,
             body_x,
             body_y,
@@ -376,6 +406,9 @@ pub(crate) fn build_drawer_scene(
             capsules: &mut capsules,
             icons: &mut icons,
             texts: &mut texts,
+            overlay_capsules: &mut overlay_capsules,
+            overlay_icons: &mut overlay_icons,
+            overlay_texts: &mut overlay_texts,
             hitboxes: &mut hitboxes,
             measurer,
             desired_ime_rect: &mut desired_ime_rect,
@@ -384,7 +417,7 @@ pub(crate) fn build_drawer_scene(
 
     if domain.drawer.info_modal_open || domain.drawer.settings_modal_open {
         hitboxes.clear();
-        capsules.push(CapsuleInstance {
+        overlay_capsules.push(CapsuleInstance {
             rect: [panel_x, panel_y, panel_w, panel_h],
             params: [0.0, 0.0, 0.0, 0.0],
             bg_color: [0.0, 0.0, 0.0, 0.42],
@@ -399,13 +432,14 @@ pub(crate) fn build_drawer_scene(
         ui,
         panel_x,
         panel_w,
+        panel_h,
         inner_pad,
         header_y,
         header_h,
         body_y,
-        &mut capsules,
-        &mut icons,
-        &mut texts,
+        &mut overlay_capsules,
+        &mut overlay_icons,
+        &mut overlay_texts,
         &mut hitboxes,
     );
 
@@ -413,6 +447,9 @@ pub(crate) fn build_drawer_scene(
         capsules,
         icons,
         texts,
+        overlay_capsules,
+        overlay_icons,
+        overlay_texts,
         hitboxes,
         desired_ime_rect,
     }
@@ -515,7 +552,7 @@ mod tests {
             assert!(!scene.capsules.is_empty());
         }
 
-        // Settings modal masks background hitboxes and renders close button
+        // Settings modal masks background hitboxes and renders into overlay pass
         domain.drawer.settings_modal_open = true;
         let modal_scene = build_drawer_scene(&mut domain, "", &mut measurer);
         assert!(modal_scene
@@ -526,6 +563,21 @@ mod tests {
             .hitboxes
             .iter()
             .any(|h| h.action == ClickAction::SelectTab(0)));
+        assert!(!modal_scene.overlay_capsules.is_empty());
+        assert!(!modal_scene.overlay_texts.is_empty());
+
+        // AI model popover renders into overlay pass with Lucide check icon
+        domain.drawer.settings_modal_open = false;
+        domain.drawer.active_tab = TabId::Ai;
+        domain.ai.model_menu_open = true;
+        let pop_scene = build_drawer_scene(&mut domain, "", &mut measurer);
+        assert!(!pop_scene.overlay_capsules.is_empty());
+        assert!(!pop_scene.overlay_texts.is_empty());
+        assert!(!pop_scene.overlay_icons.is_empty());
+        assert!(pop_scene
+            .hitboxes
+            .iter()
+            .any(|h| h.action == ClickAction::AiSelectModel(0)));
 
         // Cheatsheet overlay builds without GPU
         let cs_frame = cheatsheet::build_cheatsheet_frame(&domain);

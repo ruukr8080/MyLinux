@@ -2,6 +2,9 @@ use crate::AppState;
 use crate::app::{AppCommand, reducer};
 use crate::ipc::IpcCommand;
 use crate::osd::VolumeAction;
+use crate::services::wm_adapter::{
+    DrawerFocusState, MangoWmAdapter, SmartFocusAction, WmAdapter, plan_smart_focus,
+};
 use crate::state::TabId;
 use crate::theme::ThemeMode;
 
@@ -11,6 +14,34 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::DrawerState(reply_tx) => {
             let _ = reply_tx.send(reducer::query_drawer_state(&state.domain));
         }
+        IpcCommand::DrawerSide(reply_tx) => {
+            let _ = reply_tx.send(state.domain.drawer.side.as_str());
+        }
+        IpcCommand::SmartFocus(dir, reply_tx) => {
+            let wm = MangoWmAdapter;
+            let drawer_state = DrawerFocusState::from_drawer(
+                state.domain.drawer.surface_mode,
+                state.domain.drawer.drawer_focused,
+            );
+            match plan_smart_focus(&wm, drawer_state, state.domain.drawer.side, dir) {
+                SmartFocusAction::NoOp => {}
+                SmartFocusAction::FocusDrawer => {
+                    state.dispatch(AppCommand::DrawerSetFocus(true));
+                }
+                SmartFocusAction::UnfocusDrawerAndFocusClient(client_id) => {
+                    if !state.runtime.tr_popup.is_open() {
+                        state.dispatch(AppCommand::DrawerSetFocus(false));
+                    }
+                    if let Some(id) = client_id {
+                        wm.focus_client(id);
+                    }
+                }
+                SmartFocusAction::FocusDir(d) => wm.focus_dir(d),
+            }
+            let _ = reply_tx.send(());
+        }
+        IpcCommand::DrawerToggleSide => state.dispatch(AppCommand::DrawerToggleSide),
+        IpcCommand::DrawerSetSide(side) => state.dispatch(AppCommand::DrawerSetSide(side)),
         IpcCommand::SmartClose(reply_tx) => {
             let (handled, effects) = reducer::reduce_smart_close(&mut state.domain);
             state.execute_effects(effects);
@@ -31,7 +62,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::DrawerOpen => state.dispatch(AppCommand::DrawerOpen),
         IpcCommand::DrawerClose => state.dispatch(AppCommand::DrawerClose),
         IpcCommand::DrawerUnfocus => {
-            if !state.tr_popup.is_open() {
+            if !state.runtime.tr_popup.is_open() {
                 state.dispatch(AppCommand::DrawerSetFocus(false));
             }
         }

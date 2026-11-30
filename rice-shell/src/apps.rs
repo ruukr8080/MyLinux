@@ -17,7 +17,6 @@ pub struct AppEntry {
     pub comment: String,
     pub keywords: String,
     pub icon: String,
-    pub search_key: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,21 +38,16 @@ pub fn save_app_frecency(map: &HashMap<String, FrecencyEntry>) {
     paths::atomic_write_json(&path, map);
 }
 
+/// Fixed search roots: Flatpak system exports and rpm. No XDG env vars, no user dirs.
+fn collect_data_dirs(subdir: &str) -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/var/lib/flatpak/exports/share").join(subdir),
+        PathBuf::from("/usr/share").join(subdir),
+    ]
+}
+
 pub fn load_desktop_apps() -> Vec<AppEntry> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut push_dir = |p: PathBuf| {
-        let key = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        if seen_dirs.insert(key) {
-            dirs.push(p);
-        }
-    };
-
-    push_dir(paths::data_home().join("applications"));
-    push_dir(paths::home_dir().join(".local/share/applications"));
-    push_dir(PathBuf::from("/usr/local/share/applications"));
-    push_dir(PathBuf::from("/usr/share/applications"));
-
+    let dirs = collect_data_dirs("applications");
     let mut seen_names = HashSet::new();
     let mut apps = Vec::new();
 
@@ -152,11 +146,6 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     let generic_name = generic_parts.join(" ");
     let keywords = keyword_parts.join(" ");
     let exec_bin = extract_exec_bin(&exec);
-    let search_key = format!(
-        "{} {} {} {} {} {}",
-        name, local_name, generic_name, keywords, comment, exec
-    )
-    .to_lowercase();
 
     Some(AppEntry {
         name,
@@ -167,7 +156,6 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
         comment,
         keywords,
         icon,
-        search_key,
     })
 }
 
@@ -212,17 +200,10 @@ pub fn resolve_icon_path(icon_name: &str, icon_theme: &str) -> Option<PathBuf> {
     push_theme("Adwaita");
     push_theme("hicolor");
 
-    let mut icon_roots: Vec<PathBuf> = Vec::new();
-    let xdg_icons = paths::data_home().join("icons");
-    let home_icons = paths::home_dir().join(".local/share/icons");
-    icon_roots.push(xdg_icons.clone());
-    if home_icons != xdg_icons {
-        icon_roots.push(home_icons);
-    }
-    icon_roots.push(PathBuf::from("/usr/share/icons"));
+    let icon_roots = collect_data_dirs("icons");
 
     let sizes = [
-        "scalable", "48x48", "64x64", "32x32", "128x128", "24x24", "16x16", "256x256",
+        "scalable", "48x48", "64x64", "32x32", "128x128", "256x256", "512x512", "24x24", "16x16",
     ];
     let categories = [
         "apps",
@@ -287,4 +268,49 @@ pub fn launch_app(exec_cmd: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_data_dirs_uses_only_flatpak_system_and_usr_share() {
+        assert_eq!(
+            collect_data_dirs("applications"),
+            vec![
+                PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+                PathBuf::from("/usr/share/applications"),
+            ]
+        );
+    }
+
+    #[test]
+    fn load_desktop_apps_discovers_installed_flatpak_apps_and_icons() {
+        let flatpak_dir = Path::new("/var/lib/flatpak/exports/share/applications");
+        if !flatpak_dir.is_dir() {
+            return;
+        }
+        let apps = load_desktop_apps();
+        for (desktop_file, expected_name) in [
+            ("com.valvesoftware.Steam.desktop", "Steam"),
+            ("md.obsidian.Obsidian.desktop", "Obsidian"),
+        ] {
+            if flatpak_dir.join(desktop_file).is_file() {
+                let entry = apps
+                    .iter()
+                    .find(|a| a.name == expected_name)
+                    .unwrap_or_else(|| panic!("Flatpak app {expected_name} should be discovered"));
+                assert!(
+                    !entry.icon.is_empty(),
+                    "{expected_name} should have an icon name"
+                );
+                assert!(
+                    resolve_icon_path(&entry.icon, "breeze-dark").is_some(),
+                    "Flatpak icon for {expected_name} ({}) should resolve",
+                    entry.icon
+                );
+            }
+        }
+    }
 }
