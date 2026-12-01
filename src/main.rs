@@ -69,12 +69,12 @@ pub(crate) const TERM_PRESETS: [(&str, &str, &str); 6] = [
     (
         "Tui typing",
         "Corne 타이핑 연습",
-        "kitty -e $HOME/.local/bin/41type",
+        "kitty -e $HOME/.local/bin/rice-type",
     ),
     (
         "corne",
         "QMK 빌드 · 플래싱",
-        "kitty -e $HOME/.local/bin/41kbd",
+        "kitty -e $HOME/.config/KBD/flash_crkbd.sh",
     ),
     ("power", "전원 메뉴", "wlogout"),
     ("lazygit", "깃워크트리", "kitty -e lazygit"),
