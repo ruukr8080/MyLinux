@@ -762,7 +762,8 @@ impl TranslatePopup {
         } else {
             [1.0, 1.0, 1.0, 0.16]
         };
-        let footer_h = 26.0 * s;
+        let footer_fs = (self.font_size * 0.48).clamp(12.0, 15.0) * s;
+        let footer_h = (footer_fs * 1.65).max(26.0 * s);
         let has_links_row = is_wiki && !self.highlights.is_empty();
         let links_row_h = if has_links_row { 30.0 * s } else { 0.0 };
         let wiki_bar_h = if is_wiki { 72.0 * s + links_row_h } else { 0.0 };
@@ -1168,11 +1169,11 @@ impl TranslatePopup {
             spans: Vec::new(),
             text: footer_text.to_string(),
             left: pad,
-            top: footer_y + (footer_h - 12.0 * s * 1.25) * 0.5,
+            top: footer_y + (footer_h - footer_fs * 1.25) * 0.5,
             width: w - pad * 2.0,
             height: footer_h,
-            font_size: 12.0 * s,
-            color: theme.text_primary,
+            font_size: footer_fs,
+            color: theme.text_secondary,
             bold: false,
             align: TextAlign::Left,
             clip_y: None,
