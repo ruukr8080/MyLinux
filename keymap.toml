@@ -1,5 +1,5 @@
 # ==============================================================================
-# 41keymap — Corne v4 (QMK Colemak 41-key) × MangoWC OS/WM 단축키 정의서
+# rice-keymap — Corne v4 (QMK Colemak 41-key) × MangoWC OS/WM 단축키 정의서
 # ==============================================================================
 # 물리 Corne v4 _BASE 배치 참고:
 #   왼손: Q W F P B | UP   ESC         ENT  RIGHT | J L U Y O  :오른손
@@ -9,10 +9,10 @@
 # ==============================================================================
 
 [meta]
-name = "41keymap"
+name = "rice-keymap"
 keyboard = "Corne v4 (41-key Colemak QMK)"
 wm = "MangoWC"
-env_root = "$HOME/.rice-dev"
+env_root = "$HOME/.local"
 
 # ------------------------------------------------------------------------------
 # QMK Wire Protocol (좌/우 메타 물리 구분 → Wayland 논리 키조합 매핑)
@@ -36,7 +36,7 @@ id = "focus_left"
 physical = "RGUI + Left"
 wire = "SUPER,Left"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/smart_focus.sh left"
+arg = "$HOME/.config/mango/scripts/smart_focus.sh left"
 desc = "왼쪽 타일/드로어로 포커스 이동"
 
 [[bindings]]
@@ -45,7 +45,7 @@ id = "focus_right"
 physical = "RGUI + Right"
 wire = "SUPER,Right"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/smart_focus.sh right"
+arg = "$HOME/.config/mango/scripts/smart_focus.sh right"
 desc = "오른쪽 타일/드로어로 포커스 이동"
 
 [[bindings]]
@@ -185,7 +185,7 @@ id = "resize_up"
 physical = "LGUI + Shift + Up"
 wire = "SUPER+CTRL+SHIFT,Up"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/smart_window_adjust.sh up"
+arg = "$HOME/.config/mango/scripts/smart_window_adjust.sh up"
 desc = "타일 높이/비율 위쪽 조절"
 
 [[bindings]]
@@ -194,7 +194,7 @@ id = "resize_down"
 physical = "LGUI + Shift + Down"
 wire = "SUPER+CTRL+SHIFT,Down"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/smart_window_adjust.sh down"
+arg = "$HOME/.config/mango/scripts/smart_window_adjust.sh down"
 desc = "타일 높이/비율 아래쪽 조절"
 
 [[bindings]]
@@ -233,7 +233,7 @@ id = "smart_fullscreen_center"
 physical = "RGUI 더블탭 / F18 (XF86Launch9)"
 wire = "NONE,XF86Launch9"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/smart-fullscreen-or-center"
+arg = "$HOME/.local/bin/smart-fullscreen-or-center"
 desc = "센터타일 승격 또는 조건부 전체화면"
 
 [[bindings]]
@@ -242,7 +242,7 @@ id = "toggle_floating"
 physical = "Meta + \\"
 wire = "SUPER,backslash"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/toggle-floating"
+arg = "$HOME/.local/bin/toggle-floating"
 desc = "플로팅 창 토글"
 
 [[bindings]]
@@ -305,7 +305,7 @@ id = "layout_flip_axis"
 physical = "Meta + Ctrl + N"
 wire = "SUPER+CTRL,n"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/toggle-layout vertical"
+arg = "$HOME/.local/bin/toggle-layout vertical"
 desc = "현재 레이아웃 수평 ↔ 수직 대칭 전환"
 
 # ==============================================================================
@@ -345,7 +345,7 @@ id = "spawn_terminal"
 physical = "Meta + T (왼손 검지 홈로우)"
 wire = "SUPER,t"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/spawn_kitty_noncenter.sh"
+arg = "$HOME/.config/mango/scripts/spawn_kitty_noncenter.sh"
 desc = "Kitty 터미널 실행 (비센터 배치)"
 
 [[bindings]]
@@ -372,7 +372,7 @@ id = "smart_close"
 physical = "Meta + Q"
 wire = "SUPER,q"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/rice-shell ipc smart-close"
+arg = "$HOME/.local/bin/rice-shell ipc smart-close"
 desc = "현재 드로어/팝업/타일 스마트 닫기"
 
 [[bindings]]
@@ -408,7 +408,7 @@ id = "nvidia_recover"
 physical = "Meta + Ctrl + Shift + R"
 wire = "SUPER+CTRL+SHIFT,r"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/nvidia-recover"
+arg = "$HOME/.local/bin/nvidia-recover"
 desc = "NVIDIA 디스플레이/세션 복구"
 
 [[bindings]]
@@ -417,7 +417,7 @@ id = "wallpaper_select"
 physical = "Meta + Shift + W"
 wire = "SUPER+SHIFT,w"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/wallpaper.sh select"
+arg = "$HOME/.config/mango/scripts/wallpaper.sh select"
 desc = "배경화면 선택 (Fuzzel)"
 
 [[bindings]]
@@ -426,7 +426,7 @@ id = "screen_zoom"
 physical = "Meta + ="
 wire = "SUPER,equal"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/screen-zoom"
+arg = "$HOME/.local/bin/screen-zoom"
 desc = "화면 돋보기/줌"
 
 [[bindings]]
@@ -435,7 +435,7 @@ id = "voice_stt"
 physical = "Meta + Ctrl + Shift + V"
 wire = "SUPER+SHIFT+CTRL,v"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/voice-stt"
+arg = "$HOME/.local/bin/voice-stt"
 desc = "음성 받아쓰기(STT) 토글"
 
 [[bindings]]
@@ -444,7 +444,7 @@ id = "cheatsheet"
 physical = "Meta + ?"
 wire = "SUPER+SHIFT,slash"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/bin/keybind-cheatsheet"
+arg = "$HOME/.local/bin/keybind-cheatsheet"
 desc = "단축키 & QMK 치트시트 배너"
 
 # ==============================================================================
@@ -492,7 +492,7 @@ id = "screenshot_region"
 physical = "_NUM + PrintScreen"
 wire = "NONE,Print"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/screenshot.sh"
+arg = "$HOME/.config/mango/scripts/screenshot.sh"
 desc = "영역 선택 스크린샷"
 
 [[bindings]]
@@ -501,7 +501,7 @@ id = "screenshot_full"
 physical = "Ctrl + PrintScreen"
 wire = "CTRL,Print"
 dispatcher = "spawn_shell"
-arg = "$HOME/.rice-dev/config/mango/scripts/screenshot.sh full"
+arg = "$HOME/.config/mango/scripts/screenshot.sh full"
 desc = "전체 화면 스크린샷"
 
 # ==============================================================================

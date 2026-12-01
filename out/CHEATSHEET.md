@@ -1,4 +1,4 @@
-# 41keymap — 단축키 치트시트
+# rice-keymap — 단축키 치트시트
 
 - **키보드**: Corne v4 (41-key Colemak QMK)
 - **WM**: MangoWC

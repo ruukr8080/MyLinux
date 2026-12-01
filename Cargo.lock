@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "keymap41"
+name = "rice-keymap"
 version = "0.1.0"

@@ -1,4 +1,4 @@
-# 41keymap — Corne v4 (QMK) × MangoWC (OS/WM) 단축키 단일 진실 공급원
+# rice-keymap — Corne v4 (QMK) × MangoWC (OS/WM) 단축키 단일 진실 공급원
 
 일반 키보드 + QWERTY(`hjkl` / `ijkl`) 전제로 작성된 기존 단축키를 모두 걷어내고,
 **분리형 Corne v4 (41키 Colemak 커스텀 QMK)** 물리 레이아웃에 맞춰 OS 시스템과 MangoWC WM의 모든 단축키를 정의·검증·생성하는 프로젝트입니다.
@@ -24,13 +24,13 @@
 ## 파일 구조
 
 ```text
-41keymap/
+rice-keymap/
 ├── Cargo.toml          # Zero-dependency Rust 프로젝트 (외부 크레이트 0개)
 ├── README.md           # 설계 원칙 및 사용법
 ├── keymap.toml         # 단일 진실 공급원 (OS / WM / 레이아웃 / 태그 / 미디어 전체 정의)
 ├── src/
 │   └── main.rs         # TOML 파서 · 충돌 검증기 · 산출물 생성기 · 단위 테스트
-└── out/                # 생성된 산출물 (검토 후 41dev에 반영)
+└── out/                # 생성된 산출물 (검토 후 ruukr에 반영)
     ├── bind.conf       # MangoWC 키바인딩
     ├── keymodes.toml   # MangoWC 레이아웃 선택 키모드
     ├── qmk_hooks.inc   # QMK keymap.c용 좌/우 메타 방향키 분기 스니펫
@@ -40,14 +40,13 @@
 ## 사용법
 
 ```bash
-cd ~/.rice-dev/src/41keymap
+cd ~/.local/share/proj/rice-keymap
 
-# 개발 루프 (relax)
-~/.rice-dev/bin/relax check keymap41
-~/.rice-dev/bin/relax test keymap41
-~/.rice-dev/bin/relax run keymap41 -- --check
+# 개발 루프
+cargo test
+cargo run -- --check
 
-# 배포 바이너리 실행 (~/.rice-dev/bin/41keymap)
-41keymap            # 충돌 검증 + out/ 생성
-41keymap --check    # 충돌 검증만 실행
+# 배포 바이너리 실행 (~/.local/bin/rice-keymap)
+rice-keymap            # 충돌 검증 + out/ 생성
+rice-keymap --check    # 충돌 검증만 실행
 ```
