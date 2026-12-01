@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::theme::{self, Theme, ThemeMode};
-use crate::ui::{UiConfig, load_ui_config, ui_config_path};
+use crate::ui::UiConfig;
 
 pub struct ThemeState {
     pub theme: Theme,
@@ -14,13 +14,15 @@ pub struct ThemeState {
 }
 
 impl ThemeState {
-    pub fn load(mode: ThemeMode, accent_override: Option<String>) -> Self {
-        let (ui_config, ui_config_mtime) = load_ui_config();
-        let colors_css_mtime = std::fs::metadata(theme::colors_css_path())
-            .and_then(|m| m.modified())
-            .ok();
-        let system_color_scheme_dark = theme::current_system_color_scheme().contains("prefer-dark");
-        let theme = Theme::from_mode_with_accent(mode, accent_override.as_deref());
+    pub fn new(
+        theme: Theme,
+        accent_override: Option<String>,
+        system_color_scheme_dark: bool,
+        ui_config: UiConfig,
+        ui_config_mtime: Option<SystemTime>,
+        colors_css_mtime: Option<SystemTime>,
+        last_hot_reload: Instant,
+    ) -> Self {
         let mut st = Self {
             theme,
             accent_override,
@@ -28,7 +30,7 @@ impl ThemeState {
             ui_config,
             ui_config_mtime,
             colors_css_mtime,
-            last_hot_reload: Instant::now() - Duration::from_secs(1),
+            last_hot_reload,
         };
         st.apply_ui_colors_override();
         st
@@ -39,19 +41,12 @@ impl ThemeState {
         self.apply_ui_colors_override();
     }
 
-    pub fn disable_custom_colors_for_system_theme(&mut self) {
+    pub fn disable_custom_colors_for_system_theme(&mut self) -> bool {
         if !self.ui_config.colors.use_custom_colors {
-            return;
+            return false;
         }
         self.ui_config.colors.use_custom_colors = false;
-        let path = ui_config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&self.ui_config) {
-            let _ = std::fs::write(&path, format!("{json}\n"));
-            self.ui_config_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        }
+        true
     }
 
     pub fn apply_ui_colors_override(&mut self) {
@@ -99,46 +94,98 @@ impl ThemeState {
         }
     }
 
-    pub fn hot_reload(&mut self) -> bool {
-        let now = Instant::now();
+    pub fn should_poll_hot_reload(&mut self, now: Instant) -> bool {
         if now.duration_since(self.last_hot_reload) < Duration::from_millis(500) {
             return false;
         }
         self.last_hot_reload = now;
-        let mut changed = false;
+        true
+    }
 
-        let ui_path = ui_config_path();
-        if let Ok(meta) = std::fs::metadata(&ui_path)
-            && let Ok(mtime) = meta.modified()
-            && self.ui_config_mtime != Some(mtime)
-        {
-            self.ui_config_mtime = Some(mtime);
-            if let Ok(raw) = std::fs::read_to_string(&ui_path)
-                && let Ok(cfg) = serde_json::from_str::<UiConfig>(&raw)
-            {
-                let was_custom = self.ui_config.colors.use_custom_colors;
-                self.ui_config = cfg;
-                if self.ui_config.colors.use_custom_colors {
-                    self.apply_ui_colors_override();
-                } else if was_custom {
-                    self.reload(self.theme.mode);
-                }
-                changed = true;
-            }
+    pub fn ui_config_mtime_changed(&self, mtime: SystemTime) -> bool {
+        self.ui_config_mtime != Some(mtime)
+    }
+
+    pub fn colors_css_mtime_changed(&self, mtime: SystemTime) -> bool {
+        self.colors_css_mtime != Some(mtime)
+    }
+
+    pub fn apply_reloaded_ui_config(&mut self, cfg: UiConfig, mtime: SystemTime) {
+        let was_custom = self.ui_config.colors.use_custom_colors;
+        self.ui_config_mtime = Some(mtime);
+        self.ui_config = cfg;
+        if self.ui_config.colors.use_custom_colors {
+            self.apply_ui_colors_override();
+        } else if was_custom {
+            self.reload(self.theme.mode);
         }
+    }
 
-        let css_path = theme::colors_css_path();
-        if let Ok(meta) = std::fs::metadata(&css_path)
-            && let Ok(mtime) = meta.modified()
-            && self.colors_css_mtime != Some(mtime)
-        {
-            self.colors_css_mtime = Some(mtime);
-            if self.theme.mode == ThemeMode::Default {
-                self.reload(ThemeMode::Default);
-                changed = true;
-            }
+    pub fn apply_colors_css_mtime(&mut self, mtime: SystemTime) -> bool {
+        self.colors_css_mtime = Some(mtime);
+        if self.theme.mode == ThemeMode::Default {
+            self.reload(ThemeMode::Default);
+            true
+        } else {
+            false
         }
+    }
+}
 
-        changed
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_theme_state(mode: ThemeMode, use_custom_colors: bool) -> (ThemeState, Instant) {
+        let clock = Instant::now;
+        let base = clock();
+        let mut ui_config = UiConfig::default();
+        ui_config.colors.use_custom_colors = use_custom_colors;
+        let state = ThemeState::new(
+            Theme::from_mode(mode),
+            None,
+            true,
+            ui_config,
+            None,
+            None,
+            base,
+        );
+        (state, base)
+    }
+
+    #[test]
+    fn should_poll_hot_reload_throttles_within_500ms() {
+        let (mut state, base) = test_theme_state(ThemeMode::Default, false);
+        assert!(!state.should_poll_hot_reload(base + Duration::from_millis(499)));
+        assert_eq!(state.last_hot_reload, base);
+
+        let next = base + Duration::from_millis(500);
+        assert!(state.should_poll_hot_reload(next));
+        assert_eq!(state.last_hot_reload, next);
+    }
+
+    #[test]
+    fn disable_custom_colors_returns_true_only_when_changed() {
+        let (mut state, _) = test_theme_state(ThemeMode::Default, true);
+        assert!(state.disable_custom_colors_for_system_theme());
+        assert!(!state.ui_config.colors.use_custom_colors);
+        assert!(!state.disable_custom_colors_for_system_theme());
+    }
+
+    #[test]
+    fn apply_reloaded_ui_config_updates_mtime_and_overrides_colors() {
+        let (mut state, _) = test_theme_state(ThemeMode::Default, false);
+        let mut cfg = UiConfig::default();
+        cfg.colors.use_custom_colors = true;
+        cfg.colors.accent_color = "#123456".to_string();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
+
+        state.apply_reloaded_ui_config(cfg, mtime);
+
+        assert_eq!(state.ui_config_mtime, Some(mtime));
+        assert_eq!(
+            state.theme.accent,
+            theme::srgb_hex_to_linear(0x12, 0x34, 0x56, 1.0)
+        );
     }
 }

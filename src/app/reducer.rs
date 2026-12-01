@@ -44,6 +44,11 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     let mut effects = Vec::new();
     match cmd {
         AppCommand::Click(action) => reduce_click(state, action, &mut effects),
+        AppCommand::AppsToggleViewMode => {
+            state.apps.toggle_view_mode();
+            effects.push(SideEffect::SaveAppConfig);
+            effects.push(SideEffect::Redraw);
+        }
         AppCommand::DrawerToggle => {
             if state.drawer.surface_mode == SurfaceMode::Drawer {
                 effects.push(SideEffect::CloseDrawer);
@@ -412,16 +417,20 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::CycleLayout => effects.push(SideEffect::MangoCycleLayout),
         ClickAction::CloseDrawer => effects.push(SideEffect::CloseDrawer),
         ClickAction::LaunchApp(orig_idx) => {
-            if let Some((app_name, exec)) = state
-                .apps
-                .all_apps
-                .get(orig_idx)
-                .map(|app| (app.name.clone(), app.exec.clone()))
-            {
-                state.apps.record_launch(&app_name);
+            if let Some((app_id, exec_argv, exec)) = state.apps.all_apps.get(orig_idx).map(|app| {
+                (
+                    app.id.clone(),
+                    app.exec_argv.clone(),
+                    app.exec.clone(),
+                )
+            }) {
+                state.apps.record_launch(&app_id);
                 effects.push(SideEffect::SaveAppFrecency);
                 effects.push(SideEffect::SetDrawerFocus(false));
-                effects.push(SideEffect::LaunchApp(exec));
+                effects.push(SideEffect::LaunchApp {
+                    argv: exec_argv,
+                    fallback_cmd: exec,
+                });
             }
         }
         ClickAction::AppsSetViewMode(is_grid) => {
@@ -433,6 +442,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.apps.scroll = 0;
             state.apps.follow_selected = true;
             state.apps.scrollbar_dragging = false;
+            effects.push(SideEffect::SaveAppConfig);
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiToggleModelMenu => {
@@ -704,12 +714,18 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::LaunchKitty => {
             effects.push(SideEffect::SetDrawerFocus(false));
-            effects.push(SideEffect::LaunchApp("kitty".to_string()));
+            effects.push(SideEffect::LaunchApp {
+                argv: vec!["kitty".to_string()],
+                fallback_cmd: "kitty".to_string(),
+            });
         }
         ClickAction::LaunchTermPreset(idx) => {
             if let Some((_, _, cmd)) = TERM_PRESETS.get(idx) {
                 effects.push(SideEffect::SetDrawerFocus(false));
-                effects.push(SideEffect::LaunchApp((*cmd).to_string()));
+                effects.push(SideEffect::LaunchApp {
+                    argv: Vec::new(),
+                    fallback_cmd: (*cmd).to_string(),
+                });
             }
         }
         ClickAction::ClearTermSearch => {
@@ -1061,6 +1077,44 @@ mod tests {
     }
 
     #[test]
+    fn apps_view_mode_command_toggles_and_persists() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        assert_eq!(
+            st.apps.view_mode,
+            crate::state::apps_state::AppsViewMode::List
+        );
+
+        let effs = reduce(&mut st, AppCommand::AppsToggleViewMode);
+        assert_eq!(
+            st.apps.view_mode,
+            crate::state::apps_state::AppsViewMode::Grid
+        );
+        assert!(effs.contains(&SideEffect::SaveAppConfig));
+        assert!(effs.contains(&SideEffect::Redraw));
+    }
+
+    #[test]
+    fn apps_view_mode_click_persists_choice() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+
+        let to_grid = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(true)));
+        assert_eq!(
+            st.apps.view_mode,
+            crate::state::apps_state::AppsViewMode::Grid
+        );
+        assert!(to_grid.contains(&SideEffect::SaveAppConfig));
+
+        let to_list = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(false)));
+        assert_eq!(
+            st.apps.view_mode,
+            crate::state::apps_state::AppsViewMode::List
+        );
+        assert!(to_list.contains(&SideEffect::SaveAppConfig));
+    }
+
+    #[test]
     fn apps_grid_wheel_scrolls_by_grid_cols() {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
@@ -1167,8 +1221,10 @@ mod tests {
         st.drawer.surface_mode = SurfaceMode::Drawer;
         st.drawer.drawer_focused = true;
         st.apps.all_apps.push(crate::apps::AppEntry {
+            id: "firefox".into(),
             name: "Firefox".into(),
             exec: "firefox".into(),
+            exec_argv: vec!["firefox".into()],
             exec_bin: "firefox".into(),
             ..Default::default()
         });
@@ -1179,10 +1235,13 @@ mod tests {
             vec![
                 SideEffect::SaveAppFrecency,
                 SideEffect::SetDrawerFocus(false),
-                SideEffect::LaunchApp("firefox".into()),
+                SideEffect::LaunchApp {
+                    argv: vec!["firefox".into()],
+                    fallback_cmd: "firefox".into(),
+                },
             ]
         );
-        assert_eq!(st.apps.frecency.get("Firefox").map(|f| f.count), Some(1));
+        assert_eq!(st.apps.frecency.get("firefox").map(|f| f.count), Some(1));
     }
 
     #[test]

@@ -208,17 +208,24 @@ Elm/Redux와 비슷한 구조다.
 
 | 종류 | 경로 | 내용 |
 |---|---|---|
-| 설정 | `$XDG_CONFIG_HOME/rice-shell/config.json` | `cliBackend`(gemini/agy/claude/codex), `agyModel` |
+| 설정 | `$XDG_CONFIG_HOME/rice-shell/config.json` | `schema_version` v2 (`ai.backend`, `ai.agy_model`, `apps.view_mode`; legacy `cliBackend`/`agyModel` 호환) |
 | 설정 | `.../rice-shell/secrets.env` | AI/번역 CLI에 주입할 환경변수(`KEY=VALUE`) |
 | 설정 | `.../rice-shell/ui.json`, `translate_popup.json` | UI 설정 (`ui.json`은 `schema_version` 포함) |
 | 데이터 | `$XDG_DATA_HOME/rice-shell/app_frecency.json` | 앱 사용 빈도 |
 | 데이터 | `.../glossary.json`, `translate_history.json` | 번역 용어집, 기록 |
 | 데이터 | `.../rusto-models/` | OCR 모델(det, rec, dict) |
 | 데이터 | `.../agy-home/`, `.../papago/` | agy 격리 홈, papago node 스크립트 |
-| 상태 | `$XDG_STATE_HOME/rice-shell/drawer.state` | 서랍 좌우, 폭 |
+| 상태 | `$XDG_STATE_HOME/rice-shell/drawer.state` | 서랍 좌우, 폭, 폰트, 테마 |
 | 런타임 | `$XDG_RUNTIME_DIR/rice-shell.sock` | IPC 소켓 |
 | 외부 | `$XDG_CONFIG_HOME/mango/`, `.../KBD/crkbd/keymap.c` | mango 설정과 QMK 키맵 (읽기 전용) |
 | 워크스페이스 | `$HOME/.local/bin/`, `$XDG_CONFIG_HOME/mango/scripts/` | 헬퍼 스크립트(`smart-fullscreen-or-center`, `smart_window_adjust.sh`, `generate_adaptive_theme.sh`) |
+
+앱 탭은 `.desktop` 파일을 아래 순서로 읽는다. 앞쪽이 우선하며, 같은 표시 이름은 먼저 읽은 항목이 이긴다.
+
+1. `$XDG_DATA_HOME/applications` (기본 `~/.local/share/applications`)
+2. `~/.local/share/flatpak/exports/share/applications`
+3. `/var/lib/flatpak/exports/share/applications`
+4. `/usr/share/applications`
 
 ---
 

@@ -58,14 +58,21 @@ impl PopupTranslateConfig {
 
     pub fn load() -> Self {
         let path = Self::path();
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(cfg) = serde_json::from_str::<Self>(&raw)
-        {
-            return cfg;
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            return match serde_json::from_str::<Self>(&raw) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("[config] invalid {}: {e}; using defaults", path.display());
+                    Self::default()
+                }
+            };
         }
-        let def = Self::default();
-        def.save();
-        def
+        if !path.exists() {
+            let def = Self::default();
+            def.save();
+            return def;
+        }
+        Self::default()
     }
 
     pub fn save(&self) {

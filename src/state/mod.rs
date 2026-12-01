@@ -84,11 +84,6 @@ impl DomainState {
             TabId::Term => Some(&mut self.kbd.input),
         }
     }
-
-    pub fn save_drawer_persistence(&self) {
-        self.drawer
-            .save_persisted_state(self.theme.theme.mode, self.theme.accent_override.as_deref());
-    }
 }
 
 #[cfg(test)]

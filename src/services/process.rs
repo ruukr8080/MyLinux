@@ -1,4 +1,3 @@
-use serde_json::Value;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -63,27 +62,11 @@ pub fn resolve_config_file(filename: &str) -> Option<PathBuf> {
 }
 
 pub fn load_cli_backend() -> String {
-    if let Some(path) = resolve_config_file("config.json")
-        && let Ok(raw) = fs::read_to_string(path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(b) = val.get("cliBackend").and_then(|v| v.as_str())
-        && crate::services::ai_backend::is_supported_backend(b)
-    {
-        return b.to_string();
-    }
-    crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string()
+    crate::config::load_app_config().ai.backend
 }
 
 pub fn load_agy_model() -> String {
-    if let Some(path) = resolve_config_file("config.json")
-        && let Ok(raw) = fs::read_to_string(path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(m) = val.get("agyModel").and_then(|v| v.as_str())
-        && !m.trim().is_empty()
-    {
-        return m.trim().to_string();
-    }
-    "gemini-4-neon-medium".to_string()
+    crate::config::load_app_config().ai.agy_model
 }
 
 pub fn command_exists(bin: &str) -> bool {

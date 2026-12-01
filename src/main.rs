@@ -1,3 +1,4 @@
+pub mod config;
 mod app;
 mod apps;
 mod cheatsheet;
@@ -12,7 +13,6 @@ mod services;
 mod state;
 mod theme;
 mod tr_popup;
-mod translate_service;
 mod ui;
 mod wayland;
 mod zoom;
@@ -38,15 +38,17 @@ use wayland_client::Connection;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 
 use crate::app::ClipboardRequestKind;
-use crate::apps::{launch_app, load_app_frecency, load_desktop_apps, save_app_frecency};
+use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::cheatsheet::load_mango_keybinds;
 use crate::ipc::IpcCommand;
 use crate::mango_ipc::{MangoEvent, MangoState};
 use crate::runtime::ShellRuntime;
 use crate::services::{
     ai_backend::AiEvent,
+    drawer_persistence::load_persisted_drawer_state,
     process::{kill_pid, load_cli_backend},
     qmk_service::load_kbd_keymap,
+    translate_store::{load_glossary, load_translate_history, save_translate_history},
 };
 pub(crate) use crate::state::drawer::{
     CHEATSHEET_HEIGHT, CHEATSHEET_WIDTH, DRAWER_WIDTH, OutputTextBox, SurfaceMode,
@@ -55,12 +57,11 @@ use crate::state::{
     DomainState, TabId,
     ai_state::AiState,
     apps_state::AppsState,
-    drawer::{DrawerWindowState, load_persisted_drawer_state},
+    drawer::DrawerWindowState,
     kbd_state::KbdState,
     theme_state::ThemeState,
     translate_state::TranslateState,
 };
-use crate::translate_service::{load_glossary, load_translate_history, save_translate_history};
 use crate::wayland::WaylandHandles;
 
 pub(crate) const TERM_PRESETS: [(&str, &str, &str); 6] = [
@@ -146,7 +147,9 @@ impl AppState {
         }
 
         if self.domain.apps.all_apps.is_empty() {
-            self.domain.apps.all_apps = load_desktop_apps();
+            let apps = load_desktop_apps();
+            self.domain.apps.frecency = load_app_frecency(&apps);
+            self.domain.apps.all_apps = apps;
         }
         if self.domain.drawer.active_tab == TabId::Apps {
             self.domain.apps.input.text.clear();
@@ -384,17 +387,12 @@ impl AppState {
     }
 
     pub(crate) fn launch_selected_app(&mut self) {
-        let selected_app = {
-            let filtered = self.filtered_apps();
-            filtered
-                .get(self.domain.apps.selected)
-                .map(|(_, app)| (app.name.clone(), app.exec.clone()))
-        };
-        if let Some((name, cmd)) = selected_app {
-            self.domain.apps.record_launch(&name);
-            save_app_frecency(&self.domain.apps.frecency);
-            self.set_drawer_focus(false);
-            launch_app(&cmd);
+        let orig_idx = self
+            .filtered_apps()
+            .get(self.domain.apps.selected)
+            .map(|(orig_idx, _)| *orig_idx);
+        if let Some(orig_idx) = orig_idx {
+            self.dispatch(app::AppCommand::Click(ui::ClickAction::LaunchApp(orig_idx)));
         }
     }
 
@@ -483,7 +481,7 @@ impl AppState {
     }
 
     fn hot_reload_configs(&mut self) {
-        if self.domain.theme.hot_reload() {
+        if self.hot_reload_theme_configs() {
             self.domain.drawer.dirty = true;
         }
     }
@@ -555,7 +553,27 @@ fn run_daemon() {
             persisted.width_preset,
         )
         .with_side(persisted.side),
-        theme: ThemeState::load(persisted.theme_mode, persisted.accent_override),
+        theme: {
+            let (ui_config, ui_config_mtime) = ui::load_ui_config();
+            let colors_css_mtime = std::fs::metadata(theme::colors_css_path())
+                .and_then(|m| m.modified())
+                .ok();
+            let system_color_scheme_dark =
+                theme::current_system_color_scheme().contains("prefer-dark");
+            let theme = theme::Theme::from_mode_with_accent(
+                persisted.theme_mode,
+                persisted.accent_override.as_deref(),
+            );
+            ThemeState::new(
+                theme,
+                persisted.accent_override,
+                system_color_scheme_dark,
+                ui_config,
+                ui_config_mtime,
+                colors_css_mtime,
+                std::time::Instant::now() - Duration::from_secs(1),
+            )
+        },
         mango: MangoState::default(),
         ai: AiState::new(load_cli_backend()),
         translate: TranslateState::new(
@@ -563,7 +581,14 @@ fn run_daemon() {
             load_glossary(),
             tr_popup::PopupTranslateConfig::load(),
         ),
-        apps: AppsState::new(load_desktop_apps()).with_frecency(load_app_frecency()),
+        apps: {
+            let all_apps = load_desktop_apps();
+            let frecency = load_app_frecency(&all_apps);
+            let app_config = config::load_app_config();
+            AppsState::new(all_apps)
+                .with_frecency(frecency)
+                .with_view_mode(app_config.apps.view_mode.into())
+        },
         kbd: KbdState::new(load_kbd_keymap(), init_im),
     };
 

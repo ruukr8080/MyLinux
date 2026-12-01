@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::apps::{AppEntry, FrecencyEntry};
+use crate::apps::{AppEntry, AppId, FrecencyEntry};
+use crate::config::AppsViewModeConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppsViewMode {
@@ -10,9 +11,27 @@ pub enum AppsViewMode {
     Grid,
 }
 
+impl From<AppsViewModeConfig> for AppsViewMode {
+    fn from(v: AppsViewModeConfig) -> Self {
+        match v {
+            AppsViewModeConfig::List => Self::List,
+            AppsViewModeConfig::Grid => Self::Grid,
+        }
+    }
+}
+
+impl From<AppsViewMode> for AppsViewModeConfig {
+    fn from(v: AppsViewMode) -> Self {
+        match v {
+            AppsViewMode::List => Self::List,
+            AppsViewMode::Grid => Self::Grid,
+        }
+    }
+}
+
 pub struct AppsState {
     pub all_apps: Vec<AppEntry>,
-    pub frecency: HashMap<String, FrecencyEntry>,
+    pub frecency: HashMap<AppId, FrecencyEntry>,
     pub selected: usize,
     pub scroll: usize,
     pub follow_selected: bool,
@@ -49,14 +68,22 @@ impl AppsState {
         }
     }
 
-    pub fn with_frecency(mut self, frecency: HashMap<String, FrecencyEntry>) -> Self {
+    pub fn with_frecency(mut self, frecency: HashMap<AppId, FrecencyEntry>) -> Self {
         self.frecency = frecency;
         self
     }
 
-    pub fn record_launch(&mut self, app_name: &str) {
-        let now = now_unix_secs();
-        let entry = self.frecency.entry(app_name.to_string()).or_default();
+    pub fn with_view_mode(mut self, mode: AppsViewMode) -> Self {
+        self.view_mode = mode;
+        self
+    }
+
+    pub fn record_launch(&mut self, app_id: &str) {
+        self.record_launch_at(app_id, now_unix_secs());
+    }
+
+    pub fn record_launch_at(&mut self, app_id: &str, now: u64) {
+        let entry = self.frecency.entry(app_id.to_string()).or_default();
         entry.count = entry.count.saturating_add(1);
         entry.last_used = now;
     }
@@ -112,7 +139,7 @@ impl AppsState {
                 .iter()
                 .enumerate()
                 .map(|(i, app)| {
-                    let freq = frecency_bonus(self.frecency.get(&app.name), now);
+                    let freq = frecency_bonus(self.frecency.get(&app.id), now);
                     (i, freq, app)
                 })
                 .collect();
@@ -142,7 +169,7 @@ impl AppsState {
                     let s = score_app_for_token(app, tok)?;
                     total += s;
                 }
-                total += frecency_bonus(self.frecency.get(&app.name), now);
+                total += frecency_bonus(self.frecency.get(&app.id), now);
                 Some((idx, total, app))
             })
             .collect();
@@ -548,10 +575,14 @@ mod tests {
         keywords: &str,
     ) -> AppEntry {
         AppEntry {
+            id: name.to_lowercase().replace(' ', "-"),
+            desktop_file: std::path::PathBuf::from(format!("/tmp/{name}.desktop")),
+            source_root: std::path::PathBuf::from("/tmp"),
             name: name.into(),
             local_name: local_name.into(),
             generic_name: generic_name.into(),
             exec: exec.into(),
+            exec_argv: exec.split_whitespace().map(str::to_string).collect(),
             exec_bin: exec_bin.into(),
             comment: comment.into(),
             keywords: keywords.into(),
@@ -664,8 +695,9 @@ mod tests {
             mk_app("Alpha", "", "", "alpha", "alpha", "", ""),
             mk_app("Zed", "", "", "zed", "zed", "", ""),
         ];
+        let zed_id = apps[1].id.clone();
         let mut st = AppsState::new(apps);
-        st.record_launch("Zed");
+        st.record_launch(&zed_id);
         let res = st.filtered("");
         assert_eq!(res[0].1.name, "Zed");
         assert_eq!(res[1].1.name, "Alpha");

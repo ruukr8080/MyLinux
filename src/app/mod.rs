@@ -43,6 +43,7 @@ pub enum SystemThemeOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
     Click(ClickAction),
+    AppsToggleViewMode,
     DrawerToggle,
     DrawerSmartToggle,
     DrawerOpen,
@@ -87,6 +88,7 @@ pub enum SideEffect {
     MaybeAutoloadPrimaryTranslate,
     SaveDrawerPersistence,
     SaveUiConfig,
+    SaveAppConfig,
     ResetZoomToSystem,
     SaveGlossary,
     SavePopupConfig,
@@ -117,7 +119,10 @@ pub enum SideEffect {
     CopyToClipboard(String),
     PickFileForAi,
     PasteClipboardAndTranslate,
-    LaunchApp(String),
+    LaunchApp {
+        argv: Vec<String>,
+        fallback_cmd: String,
+    },
     SaveAppFrecency,
     MangoSwitchTag(usize),
     MangoCycleLayout,

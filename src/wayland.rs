@@ -27,7 +27,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 };
 
 use crate::app::{AppCommand, ClipboardRequestKind, PopupOption};
-use crate::apps::launch_app;
+use crate::apps::launch_app_with_fallback;
 use crate::renderer::GlassRenderer;
 use crate::services::process::copy_to_clipboard;
 use crate::state::TabId;
@@ -777,8 +777,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     && key == 34
                     && state.domain.drawer.active_tab == TabId::Apps
                 {
-                    state.domain.apps.toggle_view_mode();
-                    state.domain.drawer.dirty = true;
+                    state.dispatch(AppCommand::AppsToggleViewMode);
                     return;
                 }
                 // Super+T (Translate 탭): 즉시 번역 실행
@@ -1050,7 +1049,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         TabId::Term => {
                             state.disarm_submit();
                             state.set_drawer_focus(false);
-                            launch_app("kitty");
+                            launch_app_with_fallback(
+                                Some(&["kitty".to_string()]),
+                                Some("kitty"),
+                            );
                         }
                     },
                     14 => {

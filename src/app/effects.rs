@@ -2,21 +2,22 @@ use std::sync::Arc;
 
 use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind, SideEffect, SystemThemeOp, reducer};
-use crate::apps::{launch_app, save_app_frecency};
+use crate::apps::{launch_app_with_fallback, save_app_frecency};
 use crate::cheatsheet::load_mango_keybinds;
 use crate::mango_ipc;
 use crate::paths;
 use crate::services::{
     ai_backend,
+    drawer_persistence::{PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state},
     process::{copy_to_clipboard, kill_pid},
     qmk_service::{load_kbd_keymap, resolve_qmk_keymap_path},
-    translate_provider::spawn_translate,
+    translate_provider::{TranslateRequest, spawn_translate},
+    translate_store::save_glossary,
 };
 use crate::state::TabId;
-use crate::state::drawer::detect_system_font_size;
+use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateTone};
 use crate::theme;
 use crate::tr_popup::PopupTranslateConfig;
-use crate::translate_service::save_glossary;
 use crate::ui::ClickAction;
 
 impl AppState {
@@ -162,21 +163,29 @@ impl AppState {
                 SideEffect::MaybeAutoloadPrimaryTranslate => {
                     self.maybe_autoload_primary_translate();
                 }
-                SideEffect::SaveDrawerPersistence => self.domain.save_drawer_persistence(),
+                SideEffect::SaveDrawerPersistence => self.persist_drawer_state(),
+                SideEffect::SaveAppConfig => {
+                    let mut cfg = crate::config::load_app_config();
+                    cfg.apps.view_mode = self.domain.apps.view_mode.into();
+                    crate::config::save_app_config(&cfg);
+                }
                 SideEffect::SaveUiConfig => {
                     self.domain.theme.ui_config_mtime =
                         crate::ui::save_ui_config(&self.domain.theme.ui_config);
                 }
                 SideEffect::ResetZoomToSystem => {
                     self.domain.drawer.font_size = detect_system_font_size();
-                    self.domain.save_drawer_persistence();
+                    self.persist_drawer_state();
                 }
                 SideEffect::Redraw => self.domain.drawer.dirty = true,
                 SideEffect::SaveGlossary => save_glossary(&self.domain.translate.glossary),
                 SideEffect::SavePopupConfig => self.domain.translate.popup_cfg.save(),
                 SideEffect::ReloadTheme(mode) => self.domain.theme.reload(mode),
                 SideEffect::DisableCustomColors => {
-                    self.domain.theme.disable_custom_colors_for_system_theme();
+                    if self.domain.theme.disable_custom_colors_for_system_theme() {
+                        self.domain.theme.ui_config_mtime =
+                            crate::ui::save_ui_config(&self.domain.theme.ui_config);
+                    }
                 }
                 SideEffect::RefreshSystemColorScheme => {
                     self.domain.theme.system_color_scheme_dark =
@@ -305,7 +314,12 @@ impl AppState {
                 SideEffect::PasteClipboardAndTranslate => {
                     self.request_clipboard(false, ClipboardRequestKind::PasteAndTranslate);
                 }
-                SideEffect::LaunchApp(cmd) => launch_app(&cmd),
+                SideEffect::LaunchApp { argv, fallback_cmd } => {
+                    launch_app_with_fallback(
+                        if argv.is_empty() { None } else { Some(&argv) },
+                        Some(&fallback_cmd),
+                    );
+                }
                 SideEffect::SaveAppFrecency => save_app_frecency(&self.domain.apps.frecency),
                 SideEffect::MangoSwitchTag(tag) => mango_ipc::switch_tag(tag),
                 SideEffect::MangoCycleLayout => mango_ipc::cycle_layout(),
@@ -317,16 +331,22 @@ impl AppState {
                     let keymap_path = resolve_qmk_keymap_path()
                         .unwrap_or_else(|| paths::kbd_config_dir().join("crkbd/keymap.c"));
                     let p = keymap_path.to_string_lossy();
-                    launch_app(&format!(
-                        "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nvim}} \"{p}\"'"
-                    ));
+                    launch_app_with_fallback(
+                        None,
+                        Some(&format!(
+                            "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nvim}} \"{p}\"'"
+                        )),
+                    );
                 }
                 SideEffect::OpenMangoConfigEditor => {
                     let cfg_path = paths::mango_config_dir().join("config.conf");
                     let p = cfg_path.to_string_lossy();
-                    launch_app(&format!(
-                        "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nano}} \"{p}\"'"
-                    ));
+                    launch_app_with_fallback(
+                        None,
+                        Some(&format!(
+                            "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nano}} \"{p}\"'"
+                        )),
+                    );
                 }
                 SideEffect::TriggerOsdVolume(act) => self.runtime.osd.trigger(
                     act,
@@ -344,5 +364,103 @@ impl AppState {
                 ),
             }
         }
+    }
+
+    pub(crate) fn hot_reload_theme_configs(&mut self) -> bool {
+        if !self.domain.theme.should_poll_hot_reload(std::time::Instant::now()) {
+            return false;
+        }
+        let mut changed = false;
+
+        let ui_path = crate::ui::ui_config_path();
+        if let Ok(meta) = std::fs::metadata(&ui_path)
+            && let Ok(mtime) = meta.modified()
+            && self.domain.theme.ui_config_mtime_changed(mtime)
+        {
+            self.domain.theme.ui_config_mtime = Some(mtime);
+            if let Ok(raw) = std::fs::read_to_string(&ui_path)
+                && let Ok(cfg) = serde_json::from_str::<crate::ui::UiConfig>(&raw)
+            {
+                self.domain.theme.apply_reloaded_ui_config(cfg, mtime);
+                changed = true;
+            }
+        }
+
+        let css_path = theme::colors_css_path();
+        if let Ok(meta) = std::fs::metadata(&css_path)
+            && let Ok(mtime) = meta.modified()
+            && self.domain.theme.colors_css_mtime_changed(mtime)
+            && self.domain.theme.apply_colors_css_mtime(mtime)
+        {
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn persist_drawer_state(&self) {
+        let snapshot = PersistedDrawerState {
+            font_size: self.domain.drawer.font_size,
+            drawer_width: self.domain.drawer.drawer_width,
+            width_preset: self.domain.drawer.width_preset,
+            theme_mode: self.domain.theme.theme.mode,
+            accent_override: self.domain.theme.accent_override.clone(),
+            side: self.domain.drawer.side,
+        };
+        save_persisted_drawer_state(&snapshot);
+    }
+
+    pub(crate) fn run_popup_translate(&mut self, clean: String) {
+        let cfg = &self.domain.translate.popup_cfg;
+        let target = TranslatePolicy::resolve_target(TargetLang::from_str(&cfg.target), &clean);
+        let use_glossary = cfg.use_glossary && !self.domain.translate.glossary.is_empty();
+        let mode = TranslatePolicy::resolve_mode(
+            TranslateMode::from_str(&cfg.mode),
+            cfg.alt_mode,
+            use_glossary,
+            TranslateTone::from_str(&cfg.tone),
+            &target,
+            &clean,
+        );
+        let glossary = if cfg.use_glossary {
+            self.domain.translate.glossary.clone()
+        } else {
+            Vec::new()
+        };
+        let tone = cfg.tone.clone();
+        let alt_mode = cfg.alt_mode;
+
+        self.runtime.tr_popup.gen_id = self.runtime.tr_popup.gen_id.wrapping_add(1).max(1_000_000);
+        let gen_id = self.runtime.tr_popup.gen_id;
+        kill_pid(&self.runtime.tr_popup.pid);
+        let wiki_context = self.runtime.tr_popup.composed_wiki_context();
+        self.runtime.tr_popup.open(
+            &self.runtime.wl.compositor_state,
+            &self.runtime.wl.layer_shell,
+            &self.runtime.wl.qh,
+            &self.runtime.wl.conn,
+            self.runtime.ipc_tx.clone(),
+            clean.clone(),
+            mode.clone(),
+            target.clone(),
+            &self.domain.translate.popup_cfg,
+            gen_id,
+        );
+        spawn_translate(
+            gen_id,
+            TranslateRequest {
+                source_text: clean,
+                mode,
+                target_lang: target,
+                tone,
+                alt_mode,
+                wiki_mode: true,
+                wiki_context,
+                glossary,
+                cli_backend: self.domain.ai.cli_backend.clone(),
+            },
+            Arc::clone(&self.runtime.tr_popup.pid),
+            self.runtime.ai_tx.clone(),
+        );
     }
 }
