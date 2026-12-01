@@ -71,7 +71,8 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
         .min(max_sections.saturating_sub(1));
     let item_fs = 11.0 * s * ui;
     let title_fs = 12.2 * s * ui;
-    let row_step = 22.0 * s * ui;
+    let row_step = 24.0 * s * ui;
+    let mut shown_sections = 0usize;
 
     for sec in domain.kbd.cheatsheet_sections.iter().skip(skip) {
         let col = col_y
@@ -89,6 +90,7 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
         if card_y + card_h > h - pad {
             continue;
         }
+        shown_sections += 1;
 
         frame.surface(
             card_x,
@@ -120,27 +122,45 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
         let combo_w = col_w * 0.36;
         let desc_left = card_x + (12.0 * s) + combo_w + (8.0 * s);
         let desc_w = (card_x + col_w - (12.0 * s) - desc_left).max(40.0 * s);
+        let keycap_fs = (item_fs * 0.92).max(9.5 * s);
+        let keycap_h = (row_step - 4.0 * s).max(16.0 * s);
         for (idx, item) in sec.items.iter().take(shown_items).enumerate() {
             let ry = card_y + (38.0 * s * ui) + (idx as f32) * row_step;
             let row_clip = Some([ry - 1.0 * s, ry + row_step - 1.0 * s]);
+            let combo_txt = truncate_cs(&item.combo, (combo_w - 10.0 * s).max(24.0 * s), keycap_fs);
+            let est_combo_w = (combo_txt.chars().count() as f32) * keycap_fs * 0.62 + 12.0 * s;
+            let badge_w = est_combo_w.clamp(38.0 * s, combo_w);
+            let badge_y = ry + (row_step - keycap_h) * 0.5;
+            frame.surface(
+                card_x + (12.0 * s),
+                badge_y,
+                badge_w,
+                keycap_h,
+                5.0 * s,
+                1.0 * s,
+                th.bg_surface_high,
+                th.hairline_border,
+                0.0,
+                0.0,
+            );
             frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: truncate_cs(&item.combo, combo_w, item_fs),
+                text: combo_txt,
                 left: card_x + (12.0 * s),
-                top: ry,
-                width: combo_w,
-                height: row_step,
-                font_size: item_fs,
+                top: badge_y + (keycap_h - keycap_fs * 1.2) * 0.5,
+                width: badge_w,
+                height: keycap_h,
+                font_size: keycap_fs,
                 color: th.text_primary,
                 bold: true,
-                align: TextAlign::Left,
+                align: TextAlign::Center,
                 clip_y: row_clip,
             });
             frame.texts.push(TextItem {
                 spans: Vec::new(),
                 text: truncate_cs(&item.desc, desc_w, item_fs),
                 left: desc_left,
-                top: ry,
+                top: ry + (row_step - item_fs * 1.2) * 0.5,
                 width: desc_w,
                 height: row_step,
                 font_size: item_fs,
@@ -154,12 +174,45 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
         col_y[col] += card_h + (10.0 * s);
     }
 
+    if max_sections > 0 {
+        let end_idx = (skip + shown_sections.max(1)).min(max_sections);
+        let prog_lbl = format!("{}–{} / {} 섹션", skip + 1, end_idx, max_sections);
+        let prog_fs = (10.5 * s * ui).clamp(10.0 * s, 14.0 * s);
+        let prog_w = ((prog_lbl.chars().count() as f32) * prog_fs * 0.72 + 18.0 * s).clamp(84.0 * s, 160.0 * s);
+        let prog_x = close_x - prog_w - 8.0 * s;
+        frame.surface(
+            prog_x,
+            pad + 2.0 * s,
+            prog_w,
+            header_h - 4.0 * s,
+            (header_h - 4.0 * s) * 0.5,
+            1.0 * s,
+            th.bg_elevated,
+            th.hairline_border,
+            0.0,
+            0.0,
+        );
+        frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text: prog_lbl,
+            left: prog_x,
+            top: pad + (header_h - prog_fs * 1.2) * 0.5,
+            width: prog_w,
+            height: header_h,
+            font_size: prog_fs,
+            color: th.text_secondary,
+            bold: true,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+    }
+
     frame.scroll_indicator(
-        w - (4.0 * s),
+        w - (8.0 * s),
         pad + header_h + (4.0 * s),
         (h - pad * 2.0 - header_h - (4.0 * s)).max(60.0 * s),
         max_sections,
-        max_sections.saturating_sub(skip).min(4).max(1),
+        shown_sections.max(1),
         skip,
     );
 
