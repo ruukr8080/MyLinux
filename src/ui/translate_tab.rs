@@ -476,7 +476,25 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             + 3.0 * cfg_row_gap;
         let res_y = src_y + src_h + (10.0 * s);
         let avail_res_h = (body_y + body_h - res_y - hist_h - cfg_h - 10.0 * s).max(80.0 * s);
-        let res_h = avail_res_h.min(240.0 * s * ui.min(1.25));
+        let meta_fs = 10.5 * s * ui;
+        let meta_h = 18.0 * s * ui;
+        let res_disp = if domain.translate.running && domain.translate.result.trim().is_empty() {
+            "번역 중...".to_string()
+        } else if !domain.translate.error.is_empty() {
+            format!("[Error]\n{}", domain.translate.error)
+        } else if domain.translate.result.trim().is_empty() {
+            "번역 결과가 여기에 표시됩니다.".to_string()
+        } else {
+            domain.translate.result.trim().to_string()
+        };
+        let res_fs = 12.5 * s * ui;
+        let res_line_h = res_fs * 1.25;
+        let res_text_w = (avail_w - 36.0 * s).max(40.0 * s);
+        let res_lines = measurer.measure_wrapped_line_count(&res_disp, res_text_w, res_fs);
+        let max_res_h = avail_res_h.min(240.0 * s * ui.min(1.25));
+        let min_res_h = (84.0 * s * ui.min(1.2)).min(max_res_h);
+        let desired_res_h = meta_h + (res_lines.max(1) as f32) * res_line_h + 34.0 * s;
+        let res_h = desired_res_h.clamp(min_res_h, max_res_h);
         ui_frame.surface(
             body_x,
             res_y,
@@ -489,8 +507,14 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             0.0,
             0.0,
         );
-        let meta_fs = 10.5 * s * ui;
-        let meta_h = 18.0 * s * ui;
+        let status_badge = if tr_copied {
+            Some(("✓ 복사됨", domain.theme.theme.success, domain.theme.theme.text_success))
+        } else if domain.translate.running {
+            Some(("● 번역 중", domain.theme.theme.accent, domain.theme.theme.text_accent))
+        } else {
+            None
+        };
+        let badge_w = if status_badge.is_some() { 68.0 * s * ui } else { 0.0 };
         let engine_disp = match domain.translate.active_mode.as_str() {
             "papago" => "Papago".to_string(),
             "fast" => "Google".to_string(),
@@ -506,7 +530,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             text: meta_label,
             left: body_x + (14.0 * s),
             top: res_y + (11.0 * s),
-            width: (avail_w - 28.0 * s).max(40.0 * s),
+            width: (avail_w - 28.0 * s - badge_w).max(40.0 * s),
             height: meta_h,
             font_size: meta_fs,
             color: domain.theme.theme.text_accent,
@@ -514,22 +538,40 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             align: TextAlign::Left,
             clip_y: None,
         });
+        if let Some((b_lbl, b_col, b_fg)) = status_badge {
+            let bx = body_x + avail_w - badge_w - 12.0 * s;
+            let by = res_y + (9.0 * s);
+            let bh = meta_h + 2.0 * s;
+            let b_fs = (9.5 * s * ui).clamp(9.0 * s, 13.0 * s);
+            ui_frame.surface(
+                bx,
+                by,
+                badge_w,
+                bh,
+                bh * 0.5,
+                1.0 * s,
+                [b_col[0], b_col[1], b_col[2], 0.18],
+                [b_col[0], b_col[1], b_col[2], 0.45],
+                0.0,
+                0.0,
+            );
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: b_lbl.to_string(),
+                left: bx,
+                top: by + (bh - b_fs * 1.2) * 0.5,
+                width: badge_w,
+                height: bh,
+                font_size: b_fs,
+                color: b_fg,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+        }
 
-        let res_disp = if domain.translate.running && domain.translate.result.trim().is_empty() {
-            "번역 중...".to_string()
-        } else if !domain.translate.error.is_empty() {
-            format!("[Error]\n{}", domain.translate.error)
-        } else if domain.translate.result.trim().is_empty() {
-            "번역 결과가 여기에 표시됩니다.".to_string()
-        } else {
-            domain.translate.result.trim().to_string()
-        };
-        let res_fs = 12.5 * s * ui;
-        let res_line_h = res_fs * 1.25;
-        let res_text_w = (avail_w - 36.0 * s).max(40.0 * s);
         let res_body_top = res_y + (14.0 * s) + meta_h;
         let res_body_h = (res_h - (28.0 * s) - meta_h).max(24.0 * s);
-        let res_lines = measurer.measure_wrapped_line_count(&res_disp, res_text_w, res_fs);
         let res_vis_lines = ((res_body_h / res_line_h).floor() as usize).max(1);
         let max_tr_scroll = res_lines.saturating_sub(res_vis_lines);
         domain.translate.scroll = domain.translate.scroll.min(max_tr_scroll);
@@ -568,7 +610,8 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 &domain.translate.history[start_idx..(start_idx + 5).min(total_hist)];
             let board_h = list_hdr_h + (page_slice.len() as f32) * list_row_h + (4.0 * s);
             let mut hist_ui =
-                UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action);
+                UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
+                    .with_hover_t(domain.drawer.anim_hover_t);
             hist_ui.surface(
                 body_x,
                 hy,
