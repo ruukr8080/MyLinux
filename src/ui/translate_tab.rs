@@ -631,8 +631,10 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 let rem_w = (avail_w - num_w - 34.0 * s).max(80.0 * s);
                 let src_w = rem_w * 0.46;
                 let res_w = rem_w * 0.54;
-                let src_line: String = hsrc.replace('\n', " ").chars().take(18).collect();
-                let res_line: String = hres.replace('\n', " ").chars().take(22).collect();
+                let src_clean = hsrc.replace('\n', " ");
+                let res_clean = hres.replace('\n', " ");
+                let src_line = truncate_single_line(&src_clean, (src_w - 6.0 * s).max(20.0 * s), row_fs);
+                let res_line = truncate_single_line(&res_clean, (res_w - 18.0 * s).max(20.0 * s), row_fs);
                 let text_y = ry + (list_row_h - row_fs * 1.25) * 0.5;
 
                 hist_ui.texts.push(TextItem {
@@ -846,7 +848,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 (format!("말투: {p_tone}"), ClickAction::PopupCycleTone),
                 (format!("대안: {p_alt}"), ClickAction::PopupToggleAlt),
                 (format!("내사전: {p_dict}"), ClickAction::PopupToggleGlossary),
-                (format!("최대 넓이: {p_size}"), ClickAction::PopupSizeCycle),
+                (format!("최대 너비: {p_size}"), ClickAction::PopupSizeCycle),
             ];
             for (idx, (lbl, act)) in items.into_iter().enumerate() {
                 let row = idx / 2;
@@ -886,7 +888,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 clip_y: None,
             });
             let f_ctrl_x = body_x + cfg_pad + col_w + col_gap;
-            let step_w = 34.0 * s * ui;
+            let step_w = (34.0 * s * ui).min(col_w * 0.26);
             let mid_w = (col_w - step_w * 2.0 - 8.0 * s).max(36.0 * s);
             cfg_ui.button_styled(
                 ButtonStyle::Secondary,
@@ -941,4 +943,27 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
     icons.extend(ui_frame.icons.drain(..));
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
+}
+
+fn truncate_single_line(s: &str, max_px: f32, font_size: f32) -> String {
+    let avg_ascii = font_size * 0.58;
+    let avg_wide = font_size * 0.98;
+    let ellipsis_w = avg_ascii * 1.1;
+    let mut used = 0.0f32;
+    let mut out = String::new();
+    for ch in s.chars() {
+        let cw = if ch.is_ascii() { avg_ascii } else { avg_wide };
+        if used + cw > max_px {
+            while !out.is_empty() && used + ellipsis_w > max_px {
+                if let Some(last) = out.pop() {
+                    used -= if last.is_ascii() { avg_ascii } else { avg_wide };
+                }
+            }
+            out.push('…');
+            return out;
+        }
+        used += cw;
+        out.push(ch);
+    }
+    out
 }

@@ -218,15 +218,11 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     } else {
         qc_h * 2.0 + qc_gap
     };
-    let hero_title_fs = (33.0 * s * ui).clamp(25.5 * s, 48.0 * s);
-    let hero_block_h = hero_title_fs * 1.35 + 24.0 * s;
 
     let (input_x, input_y, input_w, input_h) = if !has_messages {
         let card_w = (avail_w * 0.85).max(620.0 * s).min(avail_w);
         let card_h = ((base_input_h - att_row_h) * 2.0).clamp(210.0 * s, 380.0 * s) + att_row_h;
         let card_x = body_x + (avail_w - card_w) * 0.5;
-        let stack_h = hero_block_h + card_h + 16.0 * s + qc_total_h;
-        let stack_top = body_y + ((body_h - stack_h) * 0.44).max(18.0 * s);
 
         let elapsed_s = domain.drawer.anim_hero_scramble_epoch.elapsed().as_secs_f32();
         let loop_on = domain.theme.ui_config.ai_hero_loop_refresh;
@@ -242,6 +238,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         } else {
             "Welcome to the Matrix, Neo."
         };
+        let hero_chars = hero_target.chars().count().max(1) as f32;
+        let fit_fs = (card_w * 0.92) / (hero_chars * 0.62);
+        let hero_title_fs = (33.0 * s * ui).min(fit_fs).clamp(16.0 * s, 48.0 * s);
+        let hero_block_h = hero_title_fs * 1.35 + 24.0 * s;
+        let stack_h = hero_block_h + card_h + 16.0 * s + qc_total_h;
+        let stack_top = body_y + ((body_h - stack_h) * 0.44).max(18.0 * s);
         let progress = if elapsed_s < 1.5 {
             1.0
         } else {

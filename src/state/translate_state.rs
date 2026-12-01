@@ -50,10 +50,10 @@ impl TranslateMode {
 
     pub fn drawer_label(self) -> &'static str {
         match self {
-            Self::Auto => "Eng: Auto",
-            Self::Fast => "Eng: Google",
-            Self::Papago => "Eng: Papago",
-            Self::Deep => "Eng: LLM",
+            Self::Auto => "엔진: Auto",
+            Self::Fast => "엔진: Google",
+            Self::Papago => "엔진: Papago",
+            Self::Deep => "엔진: LLM",
         }
     }
 }

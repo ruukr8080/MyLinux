@@ -316,11 +316,11 @@ pub trait PopoverList {
         let accent = th.accent;
         let mut frame = UiFrame::new(s, th, ctx.hovered_action).with_hover_t(ctx.anim_hover_t);
 
-        // High-opacity Liquid Glass popup surface (#14171E @ 96% dark / #F7F8FA @ 97% light)
+        // Near-opaque Liquid Glass popup surface so underlying drawer text never bleeds through.
         let pop_bg = if is_light {
-            theme::srgb_hex_to_linear(0xF7, 0xF8, 0xFA, 0.97 * ease)
+            theme::srgb_hex_to_linear(0xF7, 0xF8, 0xFA, 0.995 * ease)
         } else {
-            theme::srgb_hex_to_linear(0x14, 0x17, 0x1E, 0.96 * ease)
+            theme::srgb_hex_to_linear(0x14, 0x17, 0x1E, 0.995 * ease)
         };
         let pop_border = if is_light {
             [0.0, 0.0, 0.0, 0.12 * ease]
@@ -419,7 +419,11 @@ pub trait PopoverList {
             let base_fg = if item.danger {
                 th.text_danger
             } else if item.selected || is_hint {
-                th.text_accent
+                if is_light {
+                    th.text_primary
+                } else {
+                    th.text_accent
+                }
             } else if item.muted {
                 th.text_secondary
             } else {

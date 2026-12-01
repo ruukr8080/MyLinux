@@ -23,7 +23,14 @@ pub(crate) fn build_drawer_scene(
     measurer: &mut dyn TextMeasurer,
 ) -> DrawerScene {
     let s = domain.drawer.scale.max(1) as f32;
-    let ui = (domain.drawer.font_size / 13.0).clamp(0.8, 1.8);
+    let width_ui_cap = if domain.drawer.width < 560 {
+        1.15
+    } else if domain.drawer.width < 760 {
+        1.45
+    } else {
+        1.8
+    };
+    let ui = (domain.drawer.font_size / 13.0).clamp(0.8, width_ui_cap);
     let w = (domain.drawer.width as f32) * s;
     let h = (domain.drawer.height as f32) * s;
     let inner_pad = domain.theme.ui_config.inner_pad.clamp(4.0, 48.0) * s;

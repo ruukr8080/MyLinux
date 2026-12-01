@@ -253,12 +253,13 @@ pub(crate) fn draw_term_tab(
         };
         if clip.intersects(kbd_hdr_sy, 22.0 * s * ui) {
             let btns_w = edit_w + refresh_w + hangul_w + hdr_gap * 2.0;
+            let kbd_title_w = (avail_w - btns_w - (8.0 * s)).max(60.0 * s);
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: kbd_title,
+                text: truncate_to_width(&kbd_title, kbd_title_w, sec_fs),
                 left: body_x + (4.0 * s),
                 top: kbd_hdr_sy,
-                width: (avail_w - btns_w - (8.0 * s)).max(60.0 * s),
+                width: kbd_title_w,
                 height: 22.0 * s * ui,
                 font_size: sec_fs,
                 color: theme.text_accent,
@@ -323,18 +324,37 @@ pub(crate) fn draw_term_tab(
             0
         };
 
-        let split_gap = (12.0 * s).min(inner_w * 0.04);
+        let split_gap = (28.0 * s).min(inner_w * 0.075).max(14.0 * s);
         let k_gap = 3.0 * s;
         let key_w = ((inner_w - split_gap - k_gap * 12.0) / 14.0).max(14.0 * s);
         let key_h = (25.0 * s * ui).min(key_w * 0.92).max(18.0 * s);
         let layer_btn_h = 22.0 * s * ui;
-        let guide_rows = LAYOUT_SWITCH_GUIDE.len();
         let kbd_grid_h = if layer_count > 0 {
             layer_btn_h + (10.0 * s) + (4.0 * key_h) + (3.0 * k_gap)
         } else {
             28.0 * s * ui
         };
-        let guide_h = (10.0 * s) + (20.0 * s * ui) + (guide_rows as f32) * (18.0 * s * ui);
+        let guide_fs = 10.0 * s * ui;
+        let guide_line_h = guide_fs * 1.38;
+        let guide_row_heights: Vec<f32> = LAYOUT_SWITCH_GUIDE
+            .iter()
+            .map(|(trigger, desc)| {
+                let trig_lines = crate::ui::markdown::estimate_wrapped_lines(
+                    trigger,
+                    (inner_w * 0.36).max(32.0 * s),
+                    guide_fs,
+                );
+                let desc_lines = crate::ui::markdown::estimate_wrapped_lines(
+                    desc,
+                    (inner_w * 0.62).max(48.0 * s),
+                    guide_fs,
+                );
+                let lines = trig_lines.max(desc_lines).max(1) as f32;
+                lines * guide_line_h + (4.0 * s)
+            })
+            .collect();
+        let guide_rows_total_h: f32 = guide_row_heights.iter().sum();
+        let guide_h = (10.0 * s) + (20.0 * s * ui) + guide_rows_total_h;
         let kbd_card_h = inner_pad * 2.0 + kbd_grid_h + guide_h;
         let kbd_sy = body_y + cur_y - scroll;
 
@@ -532,38 +552,38 @@ pub(crate) fn draw_term_tab(
                         clip_y: Some([clip.top, clip.bottom]),
                     });
                 }
-                let row_step = 18.0 * s * ui;
+                let mut ry = k_top + (20.0 * s * ui);
                 for (r_idx, (trigger, desc)) in LAYOUT_SWITCH_GUIDE.iter().enumerate() {
-                    let ry = k_top + (20.0 * s * ui) + (r_idx as f32) * row_step;
-                    if !clip.intersects(ry, row_step) {
-                        continue;
+                    let row_step = guide_row_heights[r_idx];
+                    if clip.intersects(ry, row_step) {
+                        ui_frame.texts.push(TextItem {
+                            spans: Vec::new(),
+                            text: (*trigger).to_string(),
+                            left: body_x + inner_pad,
+                            top: ry,
+                            width: inner_w * 0.36,
+                            height: row_step,
+                            font_size: guide_fs,
+                            color: theme.text_primary,
+                            bold: true,
+                            align: TextAlign::Left,
+                            clip_y: Some([clip.top, clip.bottom]),
+                        });
+                        ui_frame.texts.push(TextItem {
+                            spans: Vec::new(),
+                            text: (*desc).to_string(),
+                            left: body_x + inner_pad + inner_w * 0.38,
+                            top: ry,
+                            width: inner_w * 0.62,
+                            height: row_step,
+                            font_size: guide_fs,
+                            color: theme.text_secondary,
+                            bold: false,
+                            align: TextAlign::Left,
+                            clip_y: Some([clip.top, clip.bottom]),
+                        });
                     }
-                    ui_frame.texts.push(TextItem {
-                        spans: Vec::new(),
-                        text: (*trigger).to_string(),
-                        left: body_x + inner_pad,
-                        top: ry,
-                        width: inner_w * 0.36,
-                        height: row_step,
-                        font_size: 10.0 * s * ui,
-                        color: theme.text_primary,
-                        bold: true,
-                        align: TextAlign::Left,
-                        clip_y: Some([clip.top, clip.bottom]),
-                    });
-                    ui_frame.texts.push(TextItem {
-                        spans: Vec::new(),
-                        text: (*desc).to_string(),
-                        left: body_x + inner_pad + inner_w * 0.38,
-                        top: ry,
-                        width: inner_w * 0.62,
-                        height: row_step,
-                        font_size: 10.0 * s * ui,
-                        color: theme.text_secondary,
-                        bold: false,
-                        align: TextAlign::Left,
-                        clip_y: Some([clip.top, clip.bottom]),
-                    });
+                    ry += row_step;
                 }
             }
         }
@@ -575,12 +595,13 @@ pub(crate) fn draw_term_tab(
         let hdr_btn_w = 88.0 * s * ui;
         let hdr_btn_h = 22.0 * s * ui;
         if clip.intersects(sc_hdr_sy, hdr_btn_h) {
+            let sc_title_w = (avail_w - hdr_btn_w - (12.0 * s)).max(80.0 * s);
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: "Configured Shortcuts (MangoWC)".to_string(),
+                text: truncate_to_width("Configured Shortcuts (MangoWC)", sc_title_w, sec_fs),
                 left: body_x + (4.0 * s),
                 top: sc_hdr_sy + (2.0 * s),
-                width: avail_w - hdr_btn_w - (12.0 * s),
+                width: sc_title_w,
                 height: hdr_btn_h,
                 font_size: sec_fs,
                 color: theme.text_accent,
