@@ -28,11 +28,6 @@ Rust + smithay-client-toolkit + wgpu로 만든 가벼운 **Wayland 데스크톱 
 | OSD | 볼륨/마이크 토스트 | `osd.rs` |
 | 스마트 창 제어 | mango 창 포커스, 닫기, 폭 조절 | `services/wm_adapter.rs` |
 | 테마 | default/dark/light 전환, 핫리로드 | `theme.rs`, `state/theme_state.rs` |
-
-### 비목표
-- mango 외 컴포지터 지원은 목표가 아니다. `WmAdapter` trait이 있어서 이론상 확장은 가능하다.
-- X11은 지원하지 않는다.
-
 ---
 
 ## 2. 개발환경
@@ -55,7 +50,7 @@ Rust + smithay-client-toolkit + wgpu로 만든 가벼운 **Wayland 데스크톱 
 - wgpu가 자동으로 백엔드를 고른다(보통 Vulkan). 알파 블렌딩 레이어 서피스를 쓴다.
 
 ### 런타임 의존성
-모두 PATH에서 찾으며, 없으면 해당 기능만 동작하지 않는 방식으로 보인다.
+모두 PATH에서 찾으며, 없으면 해당 기능만 동작하지 않는다.
 
 | 도구 | 용도 |
 |---|---|
@@ -72,11 +67,12 @@ Rust + smithay-client-toolkit + wgpu로 만든 가벼운 **Wayland 데스크톱 
 | `trans`(translate-shell) | 번역 대체 경로 |
 
 
-### 프로젝트 포함된 기능
+### 연관 워크트리 (`proj/*`)
 ```
 ~/.local/share/proj/
 rice-shell/  rice-input/  rice-keymap/  blind-it/  fcitx5-colemak-hangul/  fcitx5-toast/
 ```
+- 위 6개 디렉터리는 독립 저장소가 아니라 `/ruukr/git` bare 저장소의 `proj/*` worktree다.
 - `rice-input`은 외부 의존성이 없는 순수 러스트 크레이트다. 텍스트 입력, 선택, undo/redo, IME preedit 버퍼를 제공한다.
 - rice-shell 작업 중 입력 버퍼 동작을 바꿔야 하면 `rice-input`을 수정한다. 이때는 두 프로젝트를 함께 빌드해서 확인한다.
 
@@ -89,7 +85,7 @@ rice-shell/  rice-input/  rice-keymap/  blind-it/  fcitx5-colemak-hangul/  fcitx
 ## 3. 명령어
 
 ```bash
-cargo build                      # 디버그 빌드
+cargo check --all-targets        # 타입 체크 (개발 루프)
 cargo build --release            # 릴리즈 (opt 3, thin LTO, strip)
 cargo run                        # 데몬 실행
 cargo run -- --replace           # 이미 떠 있는 인스턴스를 종료하고 교체
@@ -171,6 +167,8 @@ Elm/Redux와 비슷한 구조다.
 
 ### 4.4 규칙
 - UI 코드에서 직접 부수효과를 실행하지 않는다.
+- `state/`(도메인)에서는 직접 파일 I/O(`std::fs`), 외부 프로세스 실행, 환경변수 접근을 금지하고 `app/effects.rs` 또는 `services/` 어댑터로 분리한다.
+- 도메인 간 크로스 저장을 금지한다. 여러 도메인 값을 함께 저장해야 할 때는 `app/effects.rs`에서 스냅샷을 조립해 어댑터에 전달한다(자세한 계층 규칙은 `docs/architecture.md` 참고).
 - 외부 도구 호출은 `services/`에 모으고, 인자 구성은 `CommandSpec`으로 만들어서 **프로세스를 띄우지 않고 단위 테스트**할 수 있게 한다.
 - 이벤트 루프는 calloop 하나다. 블로킹 작업(프로세스 대기, 네트워크, OCR)은 스레드에서 실행하고 `calloop::channel`로 결과를 돌려보낸다. 메인 루프에서 블로킹하지 않는다.
 - `ShellRuntime`(`runtime.rs`) 필드 선언 순서는 중요하다. **GPU 서피스/렌더러가 `WaylandHandles`보다 먼저 drop 되어야** 한다. 순서를 바꾸지 않는다.
@@ -204,25 +202,25 @@ Elm/Redux와 비슷한 구조다.
 명령을 추가하면 이 표와 `ipc.rs`의 테스트를 함께 갱신한다.
 
 ### 4.6 설정과 데이터 경로
-모두 `paths.rs`를 통해 해석한다. XDG 변수는 절대경로일 때만 사용하고, 없으면 `$HOME` 기준 기본값을 쓴다. `.config/user-dirs.dirs`/`user-dirs.locale`는 제거했고 `user-dirs.conf`의 `enabled=False`만 남겨 자동 재생성을 막는다(git worktree 구조와 충돌).
+모두 `paths.rs`를 통해 해석한다. 기본적으로 `~/.config`, `~/.local/share`, `~/.local/state`를 사용하며, `$XDG_*` 환경변수가 절대경로로 설정된 경우에만 오버라이드한다. `.config/user-dirs.dirs`/`user-dirs.locale`는 제거했고 `user-dirs.conf`의 `enabled=False`만 남겨 자동 재생성을 막는다(git worktree 구조와 충돌).
 
 | 종류 | 경로 | 내용 |
 |---|---|---|
-| 설정 | `$XDG_CONFIG_HOME/rice-shell/config.json` | `schema_version` v2 (`ai.backend`, `ai.agy_model`, `apps.view_mode`; legacy `cliBackend`/`agyModel` 호환) |
-| 설정 | `.../rice-shell/secrets.env` | AI/번역 CLI에 주입할 환경변수(`KEY=VALUE`) |
-| 설정 | `.../rice-shell/ui.json`, `translate_popup.json` | UI 설정 (`ui.json`은 `schema_version` 포함) |
-| 데이터 | `$XDG_DATA_HOME/rice-shell/app_frecency.json` | 앱 사용 빈도 |
-| 데이터 | `.../glossary.json`, `translate_history.json` | 번역 용어집, 기록 |
-| 데이터 | `.../rusto-models/` | OCR 모델(det, rec, dict) |
-| 데이터 | `.../agy-home/`, `.../papago/` | agy 격리 홈, papago node 스크립트 |
-| 상태 | `$XDG_STATE_HOME/rice-shell/drawer.state` | 서랍 좌우, 폭, 폰트, 테마 |
+| 설정 | `~/.config/rice-shell/config.json` | `schema_version` v2 (`ai.backend`, `ai.agy_model`, `apps.view_mode`; legacy `cliBackend`/`agyModel` 호환) |
+| 설정 | `~/.config/rice-shell/secrets.env` | AI/번역 CLI에 주입할 환경변수(`KEY=VALUE`) |
+| 설정 | `~/.config/rice-shell/ui.json`, `translate_popup.json` | UI 설정 (`ui.json`은 `schema_version` 포함) |
+| 데이터 | `~/.local/share/rice-shell/app_frecency.json` | 앱 사용 빈도 |
+| 데이터 | `~/.local/share/rice-shell/glossary.json`, `translate_history.json` | 번역 용어집, 기록 |
+| 데이터 | `~/.local/share/rice-shell/rusto-models/` | OCR 모델(det, rec, dict) |
+| 데이터 | `~/.local/share/rice-shell/agy-home/`, `papago/` | agy 격리 홈, papago node 스크립트 |
+| 상태 | `~/.local/state/rice-shell/drawer.state` | 서랍 좌우, 폭, 폰트, 테마 |
 | 런타임 | `$XDG_RUNTIME_DIR/rice-shell.sock` | IPC 소켓 |
-| 외부 | `$XDG_CONFIG_HOME/mango/`, `.../KBD/crkbd/keymap.c` | mango 설정과 QMK 키맵 (읽기 전용) |
-| 워크스페이스 | `$HOME/.local/bin/`, `$XDG_CONFIG_HOME/mango/scripts/` | 헬퍼 스크립트(`smart-fullscreen-or-center`, `smart_window_adjust.sh`, `generate_adaptive_theme.sh`) |
+| 외부 | `~/.config/mango/`, `~/.config/KBD/crkbd/keymap.c` | mango 설정과 QMK 키맵 (읽기 전용) |
+| 워크스페이스 | `~/.local/bin/`, `~/.config/mango/scripts/` | 헬퍼 스크립트(`smart-fullscreen-or-center`, `smart_window_adjust.sh`, `generate_adaptive_theme.sh`) |
 
-앱 탭은 `.desktop` 파일을 아래 순서로 읽는다. 앞쪽이 우선하며, 같은 표시 이름은 먼저 읽은 항목이 이긴다.
+이 환경의 데스크톱 앱은 Flatpak 단일 모델로 관리한다. 앱 탭은 `.desktop` 파일을 아래 순서로 읽으며, 앞쪽이 우선하고 같은 `.desktop` ID는 먼저 읽은 항목이 이긴다.
 
-1. `$XDG_DATA_HOME/applications` (기본 `~/.local/share/applications`)
+1. `~/.local/share/applications`
 2. `~/.local/share/flatpak/exports/share/applications`
 3. `/var/lib/flatpak/exports/share/applications`
 4. `/usr/share/applications`
@@ -239,7 +237,7 @@ Elm/Redux와 비슷한 구조다.
 - 아이콘은 Lucide SVG를 쓴다. `assets/icons/lucide/`에 추가하고 `ui/lucide.rs`에 등록한다.
 
 ### 셰이더 수정 규칙
-- WGSL 변경 후에는 `cargo build`가 통과해야 한다. 셰이더 컴파일 오류는 런타임에 드러나므로 **반드시 실제 실행으로 확인**해야 한다.
+- WGSL 변경 후에는 `cargo check`가 통과해야 한다. 셰이더 컴파일 오류는 런타임에 드러나므로 **반드시 실제 실행으로 확인**해야 한다.
 - 유니폼 구조체를 바꾸면 Rust 쪽 `bytemuck` 구조체와 정렬(padding)을 같이 맞춘다.
 
 ### 텍스트와 한글 입력
@@ -253,7 +251,7 @@ Elm/Redux와 비슷한 구조다.
 - **스타일**: `cargo fmt` 기본 설정. edition 2024의 let-chain(`if let ... && let ...`)을 쓴다.
 - **에러 처리**: 서비스 계층은 `Option`/`Result`로 반환하고, 실패해도 셸이 죽지 않게 한다(기능만 비활성). 사용자에게 보여야 하는 실패는 토스트나 상태로 표시한다.
 - **로깅**: 현재는 `eprintln!`뿐이다. 로깅 크레이트 도입은 의존성 정책에 따라 결정한다.
-- **의존성 정책**: "lightweight"가 목표다. 새 크레이트는 꼭 필요할 때만 추가하고 `default-features = false`를 우선 검토한다(chrono, smithay-client-toolkit 참고). 비동기 런타임(tokio 등)은 쓰지 않고 calloop + 스레드를 쓴다.
+- **의존성 정책**: "lightweight"가 목표다. 새 크레이트는 꼭 필요할 때만 추가하고 `default-features = false`를 우선 검토한다(`smithay-client-toolkit` 참고). 비동기 런타임(tokio 등)은 쓰지 않고 calloop + 스레드를 쓴다.
 - **성능 목표**: 서랍이 닫혀 있을 때는 CPU 0%에 가깝게 유휴 상태여야 한다. 상태가 바뀌었을 때(`dirty`)만 다시 그린다.
 - **unsafe**: 새 `unsafe`는 원칙적으로 금지하며, 불가피한 경우 사유를 주석으로 명시한다.
 - **주석/문서**: 공개 함수에는 `///` 문서 주석을 쓴다. 순수 함수(파서, 경로 해석)로 분리해서 테스트한다.
@@ -265,10 +263,11 @@ Elm/Redux와 비슷한 구조다.
 
 완료로 보려면 아래를 모두 만족해야 한다.
 
-- [ ] `cargo build` 경고 없이 통과
+- [ ] `cargo check --all-targets` 경고 없이 통과
 - [ ] `cargo clippy --all-targets -- -D warnings` 통과
 - [ ] `cargo fmt --check` 통과
 - [ ] `cargo test` 통과. 새 로직에는 순수 함수 단위 테스트 추가
+- [ ] `scripts/check-architecture.sh`로 계층 경계 위반 여부 확인
 - [ ] IPC 명령을 추가했다면 `parse_ipc_line` 테스트와 4.5절 표를 갱신
 - [ ] 외부 경로를 추가했다면 `paths.rs`를 거쳤고 4.6절 표를 갱신
 
@@ -289,7 +288,7 @@ Elm/Redux와 비슷한 구조다.
 - `target/`은 커밋하지 않는다. `.gitignore`에 `target/`와 `*.env`가 있다.
 - `secrets.env`와 API 키는 저장소에 넣지 않고 로그에도 출력하지 않는다. 
 - `../rice-input`을 이동하거나 이름을 바꾸지 않는다. 빌드가 깨진다.
-- `$XDG_CONFIG_HOME/mango/`, `KBD/` 안의 파일은 읽기 전용으로 취급한다. 쓰지 않는다.
+- `~/.config/mango/`, `~/.config/KBD/` 안의 파일은 읽기 전용으로 취급한다. 쓰지 않는다.
 - 사용자 설정/데이터 경로를 임의로 바꾸지 않는다. 기존 사용자 데이터(frecency, 번역 기록)가 사라진다.
 - `ShellRuntime` 필드 drop 순서를 바꾸지 않는다(4.4절).
 - AI 백엔드 CLI는 `agy` 격리 홈(`.../rice-shell/agy-home`)을 쓴다. 사용자의 실제 홈 설정을 건드리지 않게 유지한다.
@@ -303,7 +302,7 @@ Elm/Redux와 비슷한 구조다.
 
 ## 부록: 에이전트 작업 요약
 
-1. 먼저 `cargo build`와 `cargo test`로 현재 상태를 확인한다.
+1. 먼저 `cargo check --all-targets`와 `cargo test`로 현재 상태를 확인한다.
 2. 새 기능은 4.3절 순서(state → reducer → effects/services → ui → ipc)로 추가한다.
 3. 외부 프로세스 호출은 `CommandSpec`으로 만들고 단위 테스트한다.
 4. 7절 체크리스트의 자동 항목을 실행하고, GUI 확인이 필요한 항목은 사용자에게 보고한다.
