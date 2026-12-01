@@ -218,7 +218,7 @@ Elm/Redux와 비슷한 구조다.
 | 외부 | `~/.config/mango/`, `~/.config/KBD/crkbd/keymap.c` | mango 설정과 QMK 키맵 (읽기 전용) |
 | 워크스페이스 | `~/.local/bin/`, `~/.config/mango/scripts/` | 헬퍼 스크립트(`smart-fullscreen-or-center`, `smart_window_adjust.sh`, `generate_adaptive_theme.sh`) |
 
-이 환경의 데스크톱 앱은 Flatpak 단일 모델로 관리한다. 앱 탭은 `.desktop` 파일을 아래 순서로 읽으며, 앞쪽이 우선하고 같은 `.desktop` ID는 먼저 읽은 항목이 이긴다.
+이 환경에서는 일반 데스크톱 앱을 Flatpak으로 관리하되, 커널·시스템 권한이 필요한 전역 도구는 시스템 패키지로 유지하고 자체 개발 앱(`rice-shell` 등)은 `~/.local/bin/`에 직접 배치한다. 앱 탭은 `.desktop` 파일을 아래 순서로 읽으며, 앞쪽이 우선하고 같은 `.desktop` ID는 먼저 읽은 항목이 이긴다.
 
 1. `~/.local/share/applications`
 2. `~/.local/share/flatpak/exports/share/applications`
