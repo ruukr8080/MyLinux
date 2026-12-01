@@ -439,6 +439,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             if let Some(path) = icon_path {
                 icons.push(IconItem::from_file(path, ic_x, ic_y, grid_icon_px));
             } else {
+                let (badge_bg, badge_border, badge_fg) = fallback_badge_palette(&app.name, is_light);
                 ui_frame.surface(
                     ic_x,
                     ic_y,
@@ -446,8 +447,8 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                     grid_icon_px,
                     10.0 * s,
                     1.0 * s,
-                    domain.theme.theme.bg_elevated,
-                    domain.theme.theme.hairline_border,
+                    badge_bg,
+                    badge_border,
                     0.0,
                     0.0,
                 );
@@ -467,7 +468,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                     width: grid_icon_px,
                     height: grid_icon_px,
                     font_size: mono_fs,
-                    color: domain.theme.theme.text_accent,
+                    color: badge_fg,
                     bold: true,
                     align: TextAlign::Center,
                     clip_y: None,
@@ -496,6 +497,39 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 align: TextAlign::Center,
                 clip_y: Some([ty, ty + tile_h - 4.0 * s]),
             });
+
+            if is_sel {
+                let badge_w = (20.0 * s * ui).clamp(18.0 * s, 26.0 * s);
+                let badge_h = (16.0 * s * ui).clamp(15.0 * s, 22.0 * s);
+                let badge_x = tx + tile_w - badge_w - 6.0 * s;
+                let badge_y = ty + 6.0 * s;
+                let badge_fs = (10.0 * s * ui).clamp(9.5 * s, 13.5 * s);
+                ui_frame.surface(
+                    badge_x,
+                    badge_y,
+                    badge_w,
+                    badge_h,
+                    5.0 * s,
+                    1.0 * s,
+                    domain.theme.theme.bg_surface_high,
+                    domain.theme.theme.hairline_border,
+                    0.25,
+                    0.0,
+                );
+                texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: "↵".to_string(),
+                    left: badge_x,
+                    top: badge_y + (badge_h - badge_fs * 1.2) * 0.5,
+                    width: badge_w,
+                    height: badge_h,
+                    font_size: badge_fs,
+                    color: domain.theme.theme.text_accent,
+                    bold: true,
+                    align: TextAlign::Center,
+                    clip_y: Some([ty, ty + tile_h - 4.0 * s]),
+                });
+            }
 
             hitboxes.push(HitBox {
                 x: tx / s,
@@ -638,6 +672,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 ));
             } else {
                 let badge_y = ry + (row_h - icon_px) * 0.5;
+                let (badge_bg, badge_border, badge_fg) = fallback_badge_palette(&app.name, is_light);
                 ui_frame.surface(
                     icon_slot_left,
                     badge_y,
@@ -645,8 +680,8 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                     icon_px,
                     8.0 * s,
                     1.0 * s,
-                    domain.theme.theme.bg_elevated,
-                    domain.theme.theme.hairline_border,
+                    badge_bg,
+                    badge_border,
                     0.0,
                     0.0,
                 );
@@ -666,7 +701,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                     width: icon_px,
                     height: icon_px,
                     font_size: mono_fs,
-                    color: domain.theme.theme.text_accent,
+                    color: badge_fg,
                     bold: true,
                     align: TextAlign::Center,
                     clip_y: None,
@@ -772,13 +807,13 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 0.70,
             ]
         } else if is_light {
-            [0.12, 0.12, 0.14, 0.28]
+            [0.12, 0.12, 0.14, 0.36]
         } else {
             [
                 domain.theme.theme.accent[0],
                 domain.theme.theme.accent[1],
                 domain.theme.theme.accent[2],
-                0.38,
+                0.48,
             ]
         };
 
@@ -808,5 +843,58 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             0.0,
         );
         capsules.extend(sb_ui.capsules);
+    }
+}
+
+/// Computes a deterministic Liquid-Glass tinted fallback badge palette from an app name.
+fn fallback_badge_palette(name: &str, is_light: bool) -> ([f32; 4], [f32; 4], glyphon::Color) {
+    const HUES: [(u8, u8, u8); 8] = [
+        (0x63, 0x66, 0xF1), // Indigo
+        (0x14, 0xB8, 0xA6), // Teal
+        (0xF9, 0x73, 0x16), // Coral/Orange
+        (0xF5, 0x9E, 0x0B), // Amber
+        (0x10, 0xB9, 0x81), // Emerald
+        (0xA8, 0x55, 0xF7), // Violet
+        (0x0E, 0xA5, 0xE9), // Sky
+        (0xEC, 0x48, 0x99), // Rose
+    ];
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let (r, g, b) = HUES[(hash as usize) % HUES.len()];
+    if is_light {
+        let bg = theme::srgb_hex_to_linear(r, g, b, 0.16);
+        let border = theme::srgb_hex_to_linear(r, g, b, 0.34);
+        let fg = glyphon::Color::rgb((r / 2).saturating_add(16), (g / 2).saturating_add(16), (b / 2).saturating_add(16));
+        (bg, border, fg)
+    } else {
+        let bg = theme::srgb_hex_to_linear(r, g, b, 0.22);
+        let border = theme::srgb_hex_to_linear(r, g, b, 0.42);
+        let fg = glyphon::Color::rgb(
+            r.saturating_add((255 - r) / 3),
+            g.saturating_add((255 - g) / 3),
+            b.saturating_add((255 - b) / 3),
+        );
+        (bg, border, fg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_badge_palette_is_deterministic_in_dark_and_light() {
+        let a_dark = fallback_badge_palette("KDE System Settings", false);
+        let b_dark = fallback_badge_palette("KDE System Settings", false);
+        assert_eq!(a_dark.0, b_dark.0);
+        assert_eq!(a_dark.1, b_dark.1);
+
+        let a_light = fallback_badge_palette("KDE System Settings", true);
+        let b_light = fallback_badge_palette("KDE System Settings", true);
+        assert_eq!(a_light.0, b_light.0);
+        assert_ne!(a_dark.0[3], a_light.0[3]);
     }
 }
