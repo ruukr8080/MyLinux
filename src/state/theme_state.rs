@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::theme::{self, Theme, ThemeMode};
-use crate::ui::UiConfig;
+use crate::config::UiConfig;
 
 pub struct ThemeState {
     pub theme: Theme,

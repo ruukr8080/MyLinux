@@ -1,6 +1,10 @@
 mod schema;
+mod ui_config;
 
 pub use schema::{AiConfig, AppConfig, AppsConfig, AppsViewModeConfig, APP_CONFIG_SCHEMA};
+pub use ui_config::{
+    UI_CONFIG_SCHEMA, UiColors, UiConfig, load_ui_config, save_ui_config, ui_config_path,
+};
 
 use std::fs;
 

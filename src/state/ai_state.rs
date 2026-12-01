@@ -1,6 +1,3 @@
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
 use std::sync::{Arc, atomic::AtomicU32};
 use std::time::Instant;
 
@@ -9,9 +6,6 @@ use crate::ui::markdown::{MdBlock, parse_markdown};
 
 /// diffs.com/words 스타일 토큰 페이드인 지속 시간 (ms)
 pub const STREAM_FADE_MS: f32 = 180.0;
-
-/// UTF-8 텍스트/코드 첨부 파일 본문 최대 읽기 바이트 (64KB)
-pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StreamChunkMark {
@@ -140,56 +134,6 @@ pub const AI_SLASH_COMMANDS: [(&str, &str, &str, &str); 4] = [
     ("󰌌", "Keymap", "/keymap", "Corne v4 키맵과 MangoWM 단축키·설정 팁을 알려줘."),
     ("✦", "Improve", "/improve", "현재 UI/UX나 코드의 개선 방안을 제안해줘."),
 ];
-
-/// Reads a selected file for AI prompt attachment:
-/// - UTF-8 text/code files <= 64KB: stores full file text as attachment content.
-/// - UTF-8 text/code files > 64KB: stores 64KB UTF-8-safe excerpt + full file path note.
-/// - Binary / non-UTF-8 / image files: stores `[Attached file path: /path/to/file]`.
-pub fn load_file_attachment(path: &Path) -> Result<AiAttachment, String> {
-    let label = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("file")
-        .to_string();
-
-    let file = File::open(path).map_err(|e| format!("파일 열기 실패 ({label}): {e}"))?;
-    let mut buf = Vec::new();
-    file.take((MAX_TEXT_ATTACHMENT_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("파일 읽기 실패 ({label}): {e}"))?;
-
-    let truncated = buf.len() > MAX_TEXT_ATTACHMENT_BYTES;
-    let slice = if truncated {
-        &buf[..MAX_TEXT_ATTACHMENT_BYTES]
-    } else {
-        &buf[..]
-    };
-
-    let has_nul = slice.contains(&0);
-    let utf8_text: Option<&str> = if has_nul {
-        None
-    } else {
-        match std::str::from_utf8(slice) {
-            Ok(s) => Some(s),
-            Err(e) if truncated && e.error_len().is_none() => {
-                std::str::from_utf8(&slice[..e.valid_up_to()]).ok()
-            }
-            Err(_) => None,
-        }
-    };
-
-    let content = match utf8_text {
-        Some(text) if !truncated => text.to_string(),
-        Some(excerpt) => format!(
-            "{excerpt}\n\n... [Truncated at 64KB — full file path: {}]",
-            path.display()
-        ),
-        None => format!("[Attached file path: {}]", path.display()),
-    };
-
-    Ok(AiAttachment { label, content })
-}
 
 pub struct AiState {
     pub cli_backend: String,
@@ -368,13 +312,16 @@ impl AiState {
             .collect()
     }
 
-    pub fn add_file_attachment(&mut self, path: &Path) -> Result<bool, String> {
-        if self.attachments.len() >= 4 {
-            return Ok(false);
+    pub fn can_add_attachment(&self) -> bool {
+        self.attachments.len() < 4
+    }
+
+    pub fn push_attachment(&mut self, att: AiAttachment) -> bool {
+        if !self.can_add_attachment() {
+            return false;
         }
-        let att = load_file_attachment(path)?;
         self.attachments.push(att);
-        Ok(true)
+        true
     }
 
     pub fn expand_prompt(&mut self, raw: &str) -> String {
@@ -528,52 +475,27 @@ mod tests {
     }
 
     #[test]
-    fn load_file_attachment_handles_small_text_large_utf8_and_binary() {
-        let dir = std::env::temp_dir().join(format!(
-            "rice-shell-att-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-
-        // 1) UTF-8 text file <= 64KB
-        let small_path = dir.join("hello.rs");
-        std::fs::write(&small_path, "fn main() {\n    println!(\"안녕\");\n}\n").unwrap();
-        let small = load_file_attachment(&small_path).unwrap();
-        assert_eq!(small.label, "hello.rs");
-        assert!(small.content.contains("println!(\"안녕\")"));
-        assert!(!small.content.contains("Truncated"));
-
-        // 2) UTF-8 text file > 64KB with multibyte Korean boundary
-        let large_path = dir.join("large_korean.txt");
-        let large_text = "가나다라마바사\n".repeat(4000); // > 80KB
-        assert!(large_text.len() > MAX_TEXT_ATTACHMENT_BYTES);
-        std::fs::write(&large_path, &large_text).unwrap();
-        let large = load_file_attachment(&large_path).unwrap();
-        assert_eq!(large.label, "large_korean.txt");
-        assert!(large.content.starts_with("가나다라마바사"));
-        assert!(large.content.contains("Truncated at 64KB"));
-        assert!(large.content.contains(&large_path.display().to_string()));
-
-        // 3) Binary / image file
-        let bin_path = dir.join("shot.png");
-        std::fs::write(&bin_path, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF])
-            .unwrap();
-        let bin = load_file_attachment(&bin_path).unwrap();
-        assert_eq!(bin.label, "shot.png");
-        assert_eq!(
-            bin.content,
-            format!("[Attached file path: {}]", bin_path.display())
-        );
-
-        // 4) Prompt expansion includes attached content cleanly
+    fn push_attachment_enforces_limit_and_expand_prompt_drains() {
         let mut ai = AiState::new("agy".into());
-        assert!(ai.add_file_attachment(&small_path).unwrap());
-        let expanded = ai.expand_prompt("코드 리뷰해줘");
-        assert!(expanded.starts_with("코드 리뷰해줘\n\n[Attached: hello.rs]\n"));
-        assert!(expanded.contains("fn main()"));
-        assert!(ai.attachments.is_empty());
+        for i in 0..4 {
+            assert!(ai.can_add_attachment());
+            assert!(ai.push_attachment(AiAttachment {
+                label: format!("f{i}.txt"),
+                content: format!("body-{i}"),
+            }));
+        }
+        assert!(!ai.can_add_attachment());
+        assert!(!ai.push_attachment(AiAttachment {
+            label: "f4.txt".into(),
+            content: "overflow".into(),
+        }));
+        assert_eq!(ai.attachments.len(), 4);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let expanded = ai.expand_prompt("코드 리뷰해줘");
+        assert!(expanded.starts_with("코드 리뷰해줘\n\n[Attached: f0.txt]\nbody-0"));
+        assert!(expanded.contains("[Attached: f3.txt]\nbody-3"));
+        assert!(!expanded.contains("f4.txt"));
+        assert!(ai.attachments.is_empty());
     }
 
     #[test]

@@ -67,6 +67,7 @@ pub enum AppCommand {
     PopupCycleOption(PopupOption),
     ScrollWheel { delta: i32 },
     SubmitActiveInput,
+    DismissOverlays,
     Volume(VolumeAction),
     Toast(String),
     Quit,

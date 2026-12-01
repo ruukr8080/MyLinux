@@ -249,6 +249,21 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::SubmitActiveInput => {
             submit_active_input(state, &mut effects);
         }
+        AppCommand::DismissOverlays => {
+            if state.drawer.menu_open
+                || state.drawer.info_modal_open
+                || state.drawer.settings_modal_open
+                || state.ai.model_menu_open
+                || state.ai.effort_menu_open
+            {
+                state.drawer.menu_open = false;
+                state.drawer.info_modal_open = false;
+                state.drawer.settings_modal_open = false;
+                state.ai.model_menu_open = false;
+                state.ai.effort_menu_open = false;
+                effects.push(SideEffect::Redraw);
+            }
+        }
         AppCommand::Volume(act) => effects.push(SideEffect::TriggerOsdVolume(act)),
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
         AppCommand::Quit => state.drawer.should_quit = true,
@@ -383,6 +398,30 @@ fn prepare_drawer_translate(
 }
 
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
+    let mut closed_overlay = false;
+    if state.drawer.menu_open && action != ClickAction::ToggleMenu {
+        state.drawer.menu_open = false;
+        closed_overlay = true;
+    }
+    if state.ai.model_menu_open
+        && !matches!(
+            action,
+            ClickAction::AiToggleModelMenu | ClickAction::AiSelectModel(_)
+        )
+    {
+        state.ai.model_menu_open = false;
+        closed_overlay = true;
+    }
+    if state.ai.effort_menu_open
+        && !matches!(
+            action,
+            ClickAction::AiToggleEffortMenu | ClickAction::AiSelectEffort(_)
+        )
+    {
+        state.ai.effort_menu_open = false;
+        closed_overlay = true;
+    }
+
     match action {
         ClickAction::SelectTab(idx) => {
             state.drawer.active_tab = TabId::from_index(idx);
@@ -908,6 +947,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.should_quit = true;
         }
     }
+
+    if closed_overlay && !effects.contains(&SideEffect::Redraw) {
+        effects.push(SideEffect::Redraw);
+    }
 }
 
 #[cfg(test)]
@@ -925,7 +968,7 @@ mod tests {
     };
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
-    use crate::ui::UiConfig;
+    use crate::config::UiConfig;
 
     fn mock_domain() -> DomainState {
         DomainState {
@@ -1300,5 +1343,39 @@ mod tests {
             vec![SideEffect::Redraw]
         );
         assert!(st.ai.auth_prompt.is_none());
+    }
+
+    #[test]
+    fn dismiss_overlays_and_click_auto_close_menus() {
+        let mut st = mock_domain();
+        st.drawer.menu_open = true;
+        st.drawer.info_modal_open = true;
+        st.drawer.settings_modal_open = true;
+        st.ai.model_menu_open = true;
+        st.ai.effort_menu_open = true;
+
+        let effs = reduce(&mut st, AppCommand::DismissOverlays);
+        assert_eq!(effs, vec![SideEffect::Redraw]);
+        assert!(!st.drawer.menu_open);
+        assert!(!st.drawer.info_modal_open);
+        assert!(!st.drawer.settings_modal_open);
+        assert!(!st.ai.model_menu_open);
+        assert!(!st.ai.effort_menu_open);
+
+        // No-op when all overlays are already closed
+        assert!(reduce(&mut st, AppCommand::DismissOverlays).is_empty());
+
+        // Clicking an unrelated action closes open menus, while keeping matching menu open
+        st.drawer.menu_open = true;
+        st.ai.model_menu_open = true;
+        let effs_click = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleModelMenu));
+        assert!(effs_click.contains(&SideEffect::Redraw));
+        assert!(!st.drawer.menu_open);
+        assert!(!st.ai.model_menu_open); // toggled closed by AiToggleModelMenu
+
+        st.drawer.menu_open = true;
+        st.ai.effort_menu_open = true;
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleEffortMenu));
+        assert!(!st.drawer.menu_open);
     }
 }

@@ -171,7 +171,7 @@ impl AppState {
                 }
                 SideEffect::SaveUiConfig => {
                     self.domain.theme.ui_config_mtime =
-                        crate::ui::save_ui_config(&self.domain.theme.ui_config);
+                        crate::config::save_ui_config(&self.domain.theme.ui_config);
                 }
                 SideEffect::ResetZoomToSystem => {
                     self.domain.drawer.font_size = detect_system_font_size();
@@ -184,7 +184,7 @@ impl AppState {
                 SideEffect::DisableCustomColors => {
                     if self.domain.theme.disable_custom_colors_for_system_theme() {
                         self.domain.theme.ui_config_mtime =
-                            crate::ui::save_ui_config(&self.domain.theme.ui_config);
+                            crate::config::save_ui_config(&self.domain.theme.ui_config);
                     }
                 }
                 SideEffect::RefreshSystemColorScheme => {
@@ -372,14 +372,14 @@ impl AppState {
         }
         let mut changed = false;
 
-        let ui_path = crate::ui::ui_config_path();
+        let ui_path = crate::config::ui_config_path();
         if let Ok(meta) = std::fs::metadata(&ui_path)
             && let Ok(mtime) = meta.modified()
             && self.domain.theme.ui_config_mtime_changed(mtime)
         {
             self.domain.theme.ui_config_mtime = Some(mtime);
             if let Ok(raw) = std::fs::read_to_string(&ui_path)
-                && let Ok(cfg) = serde_json::from_str::<crate::ui::UiConfig>(&raw)
+                && let Ok(cfg) = serde_json::from_str::<crate::config::UiConfig>(&raw)
             {
                 self.domain.theme.apply_reloaded_ui_config(cfg, mtime);
                 changed = true;

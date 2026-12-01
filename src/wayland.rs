@@ -1483,12 +1483,7 @@ impl PointerHandler for AppState {
                             || self.domain.ai.model_menu_open
                             || self.domain.ai.effort_menu_open)
                     {
-                        self.domain.drawer.menu_open = false;
-                        self.domain.drawer.info_modal_open = false;
-                        self.domain.drawer.settings_modal_open = false;
-                        self.domain.ai.model_menu_open = false;
-                        self.domain.ai.effort_menu_open = false;
-                        self.domain.drawer.dirty = true;
+                        self.dispatch(AppCommand::DismissOverlays);
                         continue;
                     }
                     if has_hitbox.is_none()
@@ -1599,32 +1594,7 @@ impl PointerHandler for AppState {
                         self.domain.drawer.dirty = true;
                     }
                     if let Some(action) = has_hitbox {
-                        if self.domain.drawer.menu_open && action != ClickAction::ToggleMenu {
-                            self.domain.drawer.menu_open = false;
-                            self.domain.drawer.dirty = true;
-                        }
-                        if self.domain.ai.model_menu_open
-                            && !matches!(
-                                action,
-                                ClickAction::AiToggleModelMenu | ClickAction::AiSelectModel(_)
-                            )
-                        {
-                            self.domain.ai.model_menu_open = false;
-                            self.domain.drawer.dirty = true;
-                        }
-                        if self.domain.ai.effort_menu_open
-                            && !matches!(
-                                action,
-                                ClickAction::AiToggleEffortMenu | ClickAction::AiSelectEffort(_)
-                            )
-                        {
-                            self.domain.ai.effort_menu_open = false;
-                            self.domain.drawer.dirty = true;
-                        }
                         self.dispatch(AppCommand::Click(action));
-                    } else if self.domain.drawer.menu_open {
-                        self.domain.drawer.menu_open = false;
-                        self.domain.drawer.dirty = true;
                     }
                 }
                 PointerEventKind::Release { button: 272, .. } => {

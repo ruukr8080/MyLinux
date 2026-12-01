@@ -467,7 +467,8 @@ mod tests {
     };
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
-    use crate::ui::{UiConfig, cheatsheet};
+    use crate::config::UiConfig;
+    use crate::ui::cheatsheet;
 
     struct StubTextMeasurer;
 

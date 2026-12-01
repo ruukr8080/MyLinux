@@ -554,7 +554,7 @@ fn run_daemon() {
         )
         .with_side(persisted.side),
         theme: {
-            let (ui_config, ui_config_mtime) = ui::load_ui_config();
+            let (ui_config, ui_config_mtime) = config::load_ui_config();
             let colors_css_mtime = std::fs::metadata(theme::colors_css_path())
                 .and_then(|m| m.modified())
                 .ok();
@@ -717,29 +717,32 @@ fn run_daemon() {
                         }
                     }
                     AiEvent::FilePicked { path } => {
-                        match state.domain.ai.add_file_attachment(&path) {
-                            Ok(true) => {
-                                if state.domain.drawer.surface_mode == SurfaceMode::Drawer {
-                                    state.domain.drawer.dirty = true;
+                        if !state.domain.ai.can_add_attachment() {
+                            state.runtime.osd.trigger_toast(
+                                "첨부 파일은 최대 4개까지 가능합니다",
+                                &state.runtime.wl.compositor_state,
+                                &state.runtime.wl.layer_shell,
+                                &state.runtime.wl.qh,
+                                &state.runtime.wl.conn,
+                            );
+                        } else {
+                            match crate::services::ai_backend::load_file_attachment(&path) {
+                                Ok(att) => {
+                                    if state.domain.ai.push_attachment(att)
+                                        && state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                                    {
+                                        state.domain.drawer.dirty = true;
+                                    }
                                 }
-                            }
-                            Ok(false) => {
-                                state.runtime.osd.trigger_toast(
-                                    "첨부 파일은 최대 4개까지 가능합니다",
-                                    &state.runtime.wl.compositor_state,
-                                    &state.runtime.wl.layer_shell,
-                                    &state.runtime.wl.qh,
-                                    &state.runtime.wl.conn,
-                                );
-                            }
-                            Err(e) => {
-                                state.runtime.osd.trigger_toast(
-                                    &e,
-                                    &state.runtime.wl.compositor_state,
-                                    &state.runtime.wl.layer_shell,
-                                    &state.runtime.wl.qh,
-                                    &state.runtime.wl.conn,
-                                );
+                                Err(e) => {
+                                    state.runtime.osd.trigger_toast(
+                                        &e,
+                                        &state.runtime.wl.compositor_state,
+                                        &state.runtime.wl.layer_shell,
+                                        &state.runtime.wl.qh,
+                                        &state.runtime.wl.conn,
+                                    );
+                                }
                             }
                         }
                     }
