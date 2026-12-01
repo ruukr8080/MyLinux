@@ -91,7 +91,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         search_fs,
     ));
     let (search_text, search_cursor_byte) = if query_is_empty {
-        ("단축키 검색... (예: 터미널, LGui, Super, resize)".to_string(), 0)
+        ("프리셋 · 단축키 검색... (예: btop, Super, resize)".to_string(), 0)
     } else {
         rice_input::format_input_text(&domain.kbd.input.text, domain.kbd.input.cursor, ime_preedit)
     };
@@ -152,7 +152,15 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             .sum()
     } else {
         let ql = term_q_raw.trim().to_lowercase();
-        domain
+        let preset_matches = crate::TERM_PRESETS
+            .iter()
+            .filter(|(t, d, cmd)| {
+                t.to_lowercase().contains(&ql)
+                    || d.to_lowercase().contains(&ql)
+                    || cmd.to_lowercase().contains(&ql)
+            })
+            .count();
+        let shortcut_matches: usize = domain
             .kbd
             .cheatsheet_sections
             .iter()
@@ -169,7 +177,8 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         .count()
                 }
             })
-            .sum()
+            .sum();
+        preset_matches + shortcut_matches
     };
     if !query_is_empty {
         let clr_w = 22.0 * s * ui;
