@@ -1,35 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# D-Bus 및 systemd 사용자 세션 환경 동기화
-dbus-update-activation-environment --systemd \
-    WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
-    XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME \
-    QT_FONT_DPI QT_QPA_PLATFORMTHEME GDK_DPI_SCALE GTK_USE_PORTAL \
+# D-Bus 및 systemd --user 세션 환경 동기화
+ENV_VARS=(
+    PATH WAYLAND_DISPLAY MANGO_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID
+    XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    GBM_BACKEND __GLX_VENDOR_LIBRARY_NAME LIBVA_DRIVER_NAME
+    QT_QPA_PLATFORM QT_FONT_DPI QT_QPA_PLATFORMTHEME
+    GDK_DPI_SCALE GTK_USE_PORTAL MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT
     XMODIFIERS QT_IM_MODULE GTK_IM_MODULE FCITX_ADDON_DIRS
-systemctl --user import-environment \
-    WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
-    XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME \
-    QT_FONT_DPI QT_QPA_PLATFORMTHEME GDK_DPI_SCALE GTK_USE_PORTAL \
-    XMODIFIERS QT_IM_MODULE GTK_IM_MODULE FCITX_ADDON_DIRS
+)
 
-# 필수 데몬 백그라운드 실행
-/usr/libexec/xfce-polkit &
-fcitx5 -d --replace &
-if [ -x "$HOME/.local/bin/xremap" ] && [ -f "$XDG_CONFIG_HOME/xremap/browser.yml" ]; then
-    if ! pgrep -u "$USER" -x xremap >/dev/null 2>&1; then
-        "$HOME/.local/bin/xremap" --mouse --watch=config,device "$XDG_CONFIG_HOME/xremap/browser.yml" >/tmp/xremap.log 2>&1 &
-    fi
-fi
-if [ -x "$XDG_CONFIG_HOME/mango/scripts/wallpaper.sh" ]; then
-    "$XDG_CONFIG_HOME/mango/scripts/wallpaper.sh" &
-fi
+dbus-update-activation-environment --systemd "${ENV_VARS[@]}"
+systemctl --user import-environment "${ENV_VARS[@]}"
 
-if ! pgrep -f "wl-paste.*fcitx5-toast" >/dev/null 2>&1; then
-    (
-        sleep 1
-        wl-paste --watch sh -c 'if [ -S "${XDG_RUNTIME_DIR:-/tmp}/fcitx5-toast.sock" ]; then printf "✓\n" | nc -U -w1 "${XDG_RUNTIME_DIR:-/tmp}/fcitx5-toast.sock" >/dev/null 2>&1 || true; else "$HOME/.local/bin/rice-shell" ipc toast "✓" >/dev/null 2>&1 || true; fi'
-    ) &
-fi
-
-exec "$HOME/.local/bin/rice-shell"
+# Neuzot 0S systemd --user 세션 타겟 기동
+systemctl --user start --no-block neuzot-session.target
