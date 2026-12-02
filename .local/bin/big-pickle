@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Headless subagent worker wrapper for OpenCode free models.
+# Tries opencode/big-pickle first, then automatically falls back across other
+# OpenCode free models if a model hits "Free usage limit reached".
+MODELS=(
+    "opencode/big-pickle"
+    "opencode/deepseek-v4.1-flash-free"
+    "opencode/flint-40b-free"
+    "opencode/hy4-flash-free"
+    "opencode/iceman-free"
+)
+
+if [[ -n "${OPENCODE_MODEL:-}" ]]; then
+    MODELS=("$OPENCODE_MODEL")
+fi
+
+TMP_OUT="$(mktemp)"
+trap 'rm -f "$TMP_OUT"' EXIT
+
+for model in "${MODELS[@]}"; do
+    set +e
+    flatpak run \
+        --filesystem=home \
+        --cwd="$PWD" \
+        --command=/app/main/resources/opencode-cli \
+        ai.opencode.opencode \
+        run --model "$model" --auto "$@" 2>&1 | tee "$TMP_OUT"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [[ $rc -eq 0 ]]; then
+        exit 0
+    fi
+    if grep -qiE "Free usage limit reached|quota|rate limit" "$TMP_OUT"; then
+        echo "[big-pickle] $model hit free limit; falling back to next free model..." >&2
+        continue
+    fi
+    exit "$rc"
+done
+
+echo "[big-pickle] all OpenCode free models exhausted." >&2
+exit 1
