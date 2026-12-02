@@ -72,7 +72,7 @@ Rust + smithay-client-toolkit + wgpu로 만든 가벼운 **Wayland 데스크톱 
 ~/.local/share/proj/
 rice-shell/  rice-input/  rice-keymap/  blind-it/  fcitx5-colemak-hangul/  fcitx5-toast/
 ```
-- 위 6개 디렉터리는 독립 저장소가 아니라 `/ruukr/git` bare 저장소의 `proj/*` worktree다.
+- 위 6개 디렉터리는 독립 저장소가 아니라 `/home/han/git` bare 저장소의 `proj/*` worktree다.
 - `rice-input`은 외부 의존성이 없는 순수 러스트 크레이트다. 텍스트 입력, 선택, undo/redo, IME preedit 버퍼를 제공한다.
 - rice-shell 작업 중 입력 버퍼 동작을 바꿔야 하면 `rice-input`을 수정한다. 이때는 두 프로젝트를 함께 빌드해서 확인한다.
 

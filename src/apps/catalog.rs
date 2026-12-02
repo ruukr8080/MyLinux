@@ -27,6 +27,10 @@ pub fn collect_data_dirs(subdir: &str) -> Vec<PathBuf> {
 
 pub fn load_desktop_apps() -> Vec<AppEntry> {
     let roots = collect_data_roots();
+    load_desktop_apps_from_roots(&roots)
+}
+
+fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
     let mut seen_ids = HashSet::new();
     let mut apps = Vec::new();
 
@@ -40,9 +44,15 @@ pub fn load_desktop_apps() -> Vec<AppEntry> {
             if p.extension().and_then(|s| s.to_str()) != Some("desktop") {
                 continue;
             }
-            if let Some(app) = parse_desktop_file(&p, &root)
-                && seen_ids.insert(app.id.clone())
-            {
+            let Some(file_id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            // XDG Desktop Entry spec: an earlier directory's entry (even Hidden/NoDisplay)
+            // shadows identically named entries in lower-priority directories.
+            if !seen_ids.insert(file_id) {
+                continue;
+            }
+            if let Some(app) = parse_desktop_file(&p, root) {
                 apps.push(app);
             }
         }
@@ -189,5 +199,40 @@ mod tests {
                 PathBuf::from("/usr/share/applications"),
             ]
         );
+    }
+
+    #[test]
+    fn hidden_override_in_higher_priority_root_shadows_system_entry() {
+        let base = std::env::temp_dir().join(format!(
+            "rice-shell-catalog-test-{}",
+            std::process::id()
+        ));
+        let user_apps = base.join("user/applications");
+        let sys_apps = base.join("sys/applications");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&user_apps).unwrap();
+        fs::create_dir_all(&sys_apps).unwrap();
+
+        fs::write(
+            sys_apps.join("systemsettings.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System Settings\nExec=systemsettings\n",
+        )
+        .unwrap();
+        fs::write(
+            sys_apps.join("kitty.desktop"),
+            "[Desktop Entry]\nType=Application\nName=kitty\nExec=kitty\n",
+        )
+        .unwrap();
+        fs::write(
+            user_apps.join("systemsettings.desktop"),
+            "[Desktop Entry]\nHidden=true\n",
+        )
+        .unwrap();
+
+        let apps = load_desktop_apps_from_roots(&[base.join("user"), base.join("sys")]);
+        let ids: Vec<&str> = apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["kitty"]);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
